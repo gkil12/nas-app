@@ -1,0 +1,11 @@
+node_modules/
+dist/
+unpackage/
+_install.log
+*.local
+.DS_Store
+release/
+
+# 集成测试的临时服务端目录（每次约 71 MB）。正常跑完 stop() 会自动删掉，
+# 崩在中途时会留下供排查 —— 但它不该进版本库
+.tmp-test-*/

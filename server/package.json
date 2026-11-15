@@ -1,0 +1,13 @@
+{
+  "name": "nas-sync-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "NAS 同步服务端 · 零第三方依赖，Node 内置 http + node:sqlite",
+  "engines": { "node": ">=22.5.0" },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node test/config.mjs && node test/ratelimit.mjs && node test/paths.mjs && node test/engine.mjs && node test/e2e.mjs"
+  }
+}

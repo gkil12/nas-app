@@ -1,0 +1,1305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NAS 同步 · 交互原型</title>
+<style>
+  :root{
+    /* —— 品牌色（语义不变，只调明度） —— */
+    --primary:#0E9C8A; --primary-dark:#0B7A6C; --primary-soft:#E4F6F1; --primary-line:#5FCDBB;
+    --info:#378ADD; --info-soft:#E6F1FB; --warn:#EF9F27; --warn-soft:#FAEEDA;
+    --danger:#E24B4A; --danger-soft:#FCEBEB; --danger-line:#F3C7C7;
+    --muted:#8E99A8; --sub:#5E6B7D; --text:#121A23;
+
+    /* —— 磨玻璃层 —— */
+    --glass:rgba(255,255,255,.58);
+    --glass-2:rgba(255,255,255,.42);
+    --glass-hi:rgba(255,255,255,.78);
+    --glass-brd:rgba(255,255,255,.80);
+    --glass-brd-2:rgba(255,255,255,.58);
+    --hair:rgba(16,24,40,.065);
+    --blur:saturate(185%) blur(20px);
+    --blur-s:saturate(175%) blur(13px);
+    --sh-in:inset 0 1px 0 rgba(255,255,255,.92);
+    --sh-1:0 1px 2px rgba(16,24,40,.03), 0 8px 22px -12px rgba(16,24,40,.16), var(--sh-in);
+    --sh-2:0 16px 38px -20px rgba(16,24,40,.30), var(--sh-in);
+
+    /* —— 兼容旧变量名 —— */
+    --bg:#F1F5FA; --card:var(--glass); --line:var(--glass-brd);
+    --line-soft:var(--hair); --track:rgba(148,163,184,.26);
+
+    /* —— 形状：非胶囊元素用大圆角，胶囊统一 999 —— */
+    --r-sm:10px; --r-md:14px; --r-lg:20px; --r-xl:24px; --r-pill:999px;
+    --shadow:var(--sh-1);
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+
+  body{margin:0;font-family:var(--font);color:var(--text);
+       display:flex;justify-content:center;padding:44px 24px 72px;min-height:100vh;
+       background:linear-gradient(165deg,#E7F0F8 0%,#E9EFF7 38%,#F2ECF5 72%,#EAF1F8 100%);
+       background-attachment:fixed;overflow-x:hidden}
+
+  /* 背景缓慢漂浮的色斑：磨玻璃要有"可被模糊的内容"才显得出玻璃感 */
+  body::before,body::after{content:"";position:fixed;border-radius:50%;pointer-events:none;z-index:0;filter:blur(24px)}
+  body::before{width:760px;height:760px;left:-200px;top:-220px;
+               background:radial-gradient(circle,rgba(14,156,138,.40),rgba(14,156,138,0) 66%);
+               animation:drift 30s ease-in-out infinite}
+  body::after{width:680px;height:680px;right:-190px;bottom:-230px;
+              background:radial-gradient(circle,rgba(55,138,221,.34),rgba(55,138,221,0) 66%);
+              animation:drift 38s ease-in-out infinite reverse}
+  @keyframes drift{
+    0%,100%{transform:translate3d(0,0,0) scale(1)}
+    50%{transform:translate3d(70px,46px,0) scale(1.1)}
+  }
+
+  .stage{position:relative;z-index:1;display:flex;gap:56px;align-items:flex-start;flex-wrap:wrap;
+         justify-content:center;max-width:1180px}
+
+  .brief{width:300px;padding:24px 22px;border-radius:var(--r-xl);
+         background:rgba(255,255,255,.46);border:1px solid var(--glass-brd);
+         backdrop-filter:var(--blur);box-shadow:var(--sh-1)}
+  .brief h1{font-size:20px;font-weight:500;margin:0 0 6px}
+  .brief .sub{font-size:13px;color:var(--sub);line-height:1.7;margin:0 0 22px}
+  .brief h2{font-size:13px;font-weight:500;margin:0 0 10px;color:var(--sub);letter-spacing:.02em}
+  .brief ul{margin:0 0 22px;padding-left:16px;font-size:13px;color:var(--sub);line-height:1.9}
+  .brief li::marker{color:var(--primary)}
+  .swatches{display:flex;gap:6px;margin-bottom:22px}
+  .swatches i{width:28px;height:28px;border-radius:var(--r-pill);display:block;
+              border:1px solid rgba(255,255,255,.75);box-shadow:0 4px 10px -6px rgba(16,24,40,.45)}
+  .notes{font-size:12px;color:var(--muted);line-height:1.8;
+         border-left:2px solid rgba(14,156,138,.32);padding-left:12px}
+  .notes b{font-weight:500;color:var(--sub)}
+
+  .phone{width:390px;height:800px;flex:none;position:relative;padding:10px;border-radius:54px;
+         background:linear-gradient(155deg,rgba(255,255,255,.94),rgba(255,255,255,.52));
+         border:1px solid rgba(255,255,255,.9);backdrop-filter:var(--blur);
+         box-shadow:0 44px 80px -34px rgba(16,24,40,.44), 0 0 0 1px rgba(16,24,40,.05), var(--sh-in)}
+  .screen{width:100%;height:100%;border-radius:44px;overflow:hidden;position:relative;isolation:isolate;
+          display:flex;flex-direction:column;
+          background:
+            radial-gradient(430px 310px at 106% -6%, rgba(95,205,187,.40), rgba(95,205,187,0) 64%),
+            radial-gradient(400px 350px at -14% 102%, rgba(133,183,235,.34), rgba(133,183,235,0) 62%),
+            radial-gradient(320px 280px at 92% 86%, rgba(239,159,39,.16), rgba(239,159,39,0) 62%),
+            linear-gradient(178deg,#F9FCFE 0%,#EFF4FA 48%,#EDF2F8 100%)}
+  .statusbar{display:flex;justify-content:space-between;align-items:center;padding:14px 26px 6px;
+             font-size:12px;color:var(--sub);flex:none;height:40px;position:relative;z-index:2}
+  .statusbar .r{display:flex;gap:6px;align-items:center}
+  .bars{display:flex;gap:2px;align-items:flex-end;height:9px}
+  .bars i{width:3px;background:var(--sub);border-radius:1px;display:block}
+  .bars i:nth-child(1){height:4px}.bars i:nth-child(2){height:6px}
+  .bars i:nth-child(3){height:7px}.bars i:nth-child(4){height:9px}
+  .batt{width:20px;height:10px;border:1px solid var(--muted);border-radius:var(--r-pill);padding:1.5px;display:block}
+  .batt s{display:block;height:100%;width:80%;background:var(--sub);border-radius:var(--r-pill);text-decoration:none}
+
+  .viewport{flex:1;overflow-y:auto;overflow-x:hidden;padding:0 15px 10px;scrollbar-width:none;position:relative;z-index:1}
+  .viewport::-webkit-scrollbar{display:none}
+  .view{display:none}
+  .view.on{display:block;animation:in .26s cubic-bezier(.3,1,.5,1)}
+  @keyframes in{from{opacity:0;transform:translateY(8px) scale(.99)}to{opacity:1;transform:none}}
+
+  .hdr{display:flex;align-items:center;gap:8px;min-height:38px;margin-bottom:10px}
+  .hdr .ttl{font-size:16px;font-weight:500;flex:1;min-width:0}
+  .hdr .ttl small{display:block;font-size:12px;font-weight:400;color:var(--muted);margin-top:3px}
+  .iconbtn{width:34px;height:34px;border-radius:var(--r-pill);background:var(--glass);
+           border:1px solid var(--glass-brd);backdrop-filter:var(--blur-s);box-shadow:var(--sh-in);
+           display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;
+           font-size:14px;color:var(--sub);transition:transform .15s,background .15s}
+  .iconbtn:active{background:var(--glass-hi);transform:scale(.93)}
+  .back{width:33px;height:33px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none;
+        margin-left:-6px;border-radius:var(--r-pill);background:var(--glass);border:1px solid var(--glass-brd);
+        backdrop-filter:var(--blur-s);box-shadow:var(--sh-in);transition:transform .15s}
+  .back:active{transform:scale(.93)}
+
+  .card{background:var(--glass);border:1px solid var(--glass-brd);border-radius:var(--r-xl);
+        backdrop-filter:var(--blur);box-shadow:var(--sh-1);position:relative}
+  .pad{padding:15px}
+  .sect{font-size:14px;font-weight:500;margin:16px 0 9px;display:flex;justify-content:space-between;align-items:baseline}
+  .sect a{font-size:12px;font-weight:400;color:var(--primary);cursor:pointer;text-decoration:none}
+  .rows{border-radius:var(--r-xl);overflow:hidden;background:var(--glass);border:1px solid var(--glass-brd);
+        backdrop-filter:var(--blur);box-shadow:var(--sh-1)}
+  .row{display:flex;align-items:center;gap:12px;padding:13px 15px;border-bottom:1px solid var(--hair)}
+  .row:last-child{border-bottom:0}
+  .row.tap{cursor:pointer;transition:background .15s}
+  .row.tap:active{background:rgba(255,255,255,.7)}
+  .row.off{opacity:.55}
+  .row .main{flex:1;min-width:0}
+  .row .n{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .m{font-size:12px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .tag{font-size:12px;flex:none}
+  .chev{flex:none;color:#C2CAD6}
+
+  .thumb{width:36px;height:36px;border-radius:var(--r-md);display:flex;align-items:center;justify-content:center;
+         font-size:11px;flex:none;background:rgba(14,156,138,.15);color:var(--primary-dark)}
+  .thumb.b{background:rgba(55,138,221,.15);color:#185FA5}
+  .thumb.r{background:rgba(226,75,74,.14);color:#A32D2D}
+  .thumb.g{background:rgba(148,163,184,.16);color:var(--muted)}
+
+  .prog{height:8px;border-radius:var(--r-pill);background:var(--track);overflow:hidden}
+  .prog s{display:block;height:100%;border-radius:var(--r-pill);background:var(--info);
+          transition:width .6s linear;text-decoration:none;box-shadow:0 0 10px -1px rgba(55,138,221,.6)}
+  .prog.ok s{background:var(--primary);box-shadow:0 0 10px -1px rgba(14,156,138,.6)}
+
+  .sw{width:48px;height:28px;border-radius:var(--r-pill);background:var(--primary);padding:3px;flex:none;
+      cursor:pointer;transition:background .2s;box-shadow:0 6px 14px -8px rgba(14,156,138,1),var(--sh-in)}
+  .sw s{display:block;width:22px;height:22px;border-radius:50%;background:#fff;margin-left:20px;
+        transition:margin .24s cubic-bezier(.4,1.35,.55,1);text-decoration:none;
+        box-shadow:0 1px 3px rgba(16,24,40,.28)}
+  .sw.off{background:rgba(148,163,184,.34);box-shadow:var(--sh-in)}
+  .sw.off s{margin-left:0}
+
+  .chk{width:22px;height:22px;border-radius:var(--r-pill);border:1.5px solid rgba(148,163,184,.55);flex:none;
+       cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .18s;
+       background:rgba(255,255,255,.5)}
+  .chk.on{background:var(--primary);border-color:var(--primary);box-shadow:0 5px 12px -6px rgba(14,156,138,1)}
+
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{font-size:12px;padding:9px 15px;border-radius:var(--r-pill);background:var(--glass-2);
+        border:1px solid var(--glass-brd-2);color:var(--sub);cursor:pointer;transition:all .18s;
+        backdrop-filter:var(--blur-s);box-shadow:var(--sh-in)}
+  .chip:active{transform:scale(.95)}
+  .chip.on{background:var(--primary);border-color:rgba(255,255,255,.35);color:#fff;font-weight:500;
+           box-shadow:0 8px 18px -8px rgba(14,156,138,1)}
+
+  .seg{display:flex;gap:4px;background:var(--glass-2);border:1px solid var(--glass-brd-2);
+       border-radius:var(--r-pill);padding:4px;margin-bottom:14px;backdrop-filter:var(--blur-s);box-shadow:var(--sh-in)}
+  .seg div{flex:1;text-align:center;padding:9px 0;font-size:12px;color:var(--sub);border-radius:var(--r-pill);
+           cursor:pointer;transition:all .2s}
+  .seg div.on{background:#fff;color:var(--text);font-weight:500;box-shadow:0 3px 10px -3px rgba(16,24,40,.22)}
+
+  .btn{background:var(--primary);border-radius:var(--r-pill);padding:15px 0;text-align:center;
+       font-size:15px;font-weight:500;color:#fff;cursor:pointer;user-select:none;
+       box-shadow:0 14px 26px -14px rgba(14,156,138,1),var(--sh-in);transition:transform .14s,filter .14s}
+  .btn:active{transform:scale(.975);filter:brightness(1.07)}
+  .btn.ghost{background:var(--glass);border:1px solid var(--glass-brd);color:var(--sub);font-weight:400;font-size:14px;
+             backdrop-filter:var(--blur-s);box-shadow:var(--sh-in)}
+  .btn.sm{padding:10px 0;font-size:13px}
+  .btnrow{display:flex;gap:10px}
+
+  .metrics{display:flex;gap:10px}
+  .metric{flex:1;background:var(--glass);border:1px solid var(--glass-brd);border-radius:var(--r-lg);
+          padding:12px;backdrop-filter:var(--blur);box-shadow:var(--sh-1)}
+  .metric .l{font-size:12px;color:var(--muted)}
+  .metric .v{font-size:20px;font-weight:500;margin-top:4px;font-variant-numeric:tabular-nums}
+
+  .hero{display:flex;gap:16px;align-items:center}
+  .livedot{width:8px;height:8px;border-radius:50%;background:var(--primary);display:block;
+           box-shadow:0 0 0 4px rgba(14,156,138,.18);animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  .kv{display:flex;justify-content:space-between;font-size:12px;color:var(--sub);padding:11px 0;
+      border-bottom:1px solid var(--hair)}
+  .kv:last-child{border-bottom:0}
+  .kv b{font-weight:400;color:var(--text)}
+
+  .grid{display:grid;grid-template-columns:repeat(20,1fr);gap:3px}
+  .grid i{display:block;height:11px;border-radius:4px;background:var(--track);transition:background .35s}
+  .grid i.d{background:var(--primary);box-shadow:0 0 8px -2px rgba(14,156,138,.85)}
+  .grid i.a{background:#85B7EB;box-shadow:0 0 8px -2px rgba(55,138,221,.85)}
+  .legend{display:flex;gap:14px;font-size:12px;color:var(--sub);margin-top:12px}
+  .legend span{display:flex;align-items:center;gap:5px}
+  .legend s{width:10px;height:10px;border-radius:3px;display:block;text-decoration:none}
+
+  .note{background:var(--glass-2);border:1px solid var(--glass-brd-2);border-radius:var(--r-lg);
+        padding:12px 14px;font-size:12px;color:var(--sub);line-height:1.7;
+        backdrop-filter:var(--blur-s);box-shadow:var(--sh-in)}
+
+  .banner{border-radius:var(--r-lg);padding:14px;font-size:13px;line-height:1.7;display:flex;gap:11px;
+          align-items:flex-start;border:1px solid transparent;backdrop-filter:var(--blur-s);box-shadow:var(--sh-in)}
+  .banner.ok{background:rgba(14,156,138,.15);border-color:rgba(14,156,138,.24);color:var(--primary-dark)}
+  .banner.warn{background:rgba(239,159,39,.17);border-color:rgba(239,159,39,.28);color:#7C4808}
+  .banner.err{background:rgba(226,75,74,.13);border-color:rgba(226,75,74,.24);color:#A32D2D}
+  .banner .t{font-weight:500}
+  .banner .d{font-size:12px;opacity:.85;margin-top:3px}
+
+  .tabbar{flex:none;display:flex;justify-content:space-between;gap:4px;padding:8px 10px;margin:6px 14px 15px;
+          border-radius:var(--r-pill);background:rgba(255,255,255,.6);border:1px solid var(--glass-brd);
+          backdrop-filter:var(--blur);box-shadow:0 16px 34px -18px rgba(16,24,40,.42),var(--sh-in);
+          position:relative;z-index:2}
+  .tab{display:flex;flex-direction:column;align-items:center;gap:4px;color:var(--muted);cursor:pointer;flex:1;
+       font-size:11px;padding:7px 0;border-radius:var(--r-pill);transition:all .2s}
+  .tab.on{color:var(--primary);background:rgba(14,156,138,.13)}
+  .tab:active{transform:scale(.93)}
+
+  .tgt{display:flex;align-items:center;gap:8px;margin-top:9px;padding:9px 13px;border-radius:var(--r-pill);
+       background:rgba(255,255,255,.52);border:1px solid var(--glass-brd-2);cursor:pointer;font-size:12px;
+       backdrop-filter:var(--blur-s);box-shadow:var(--sh-in);transition:background .15s}
+  .tgt:active{background:var(--glass-hi)}
+  .tgt .p{flex:1;min-width:0;font-family:var(--mono);font-size:11.5px;
+          white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tgt .badge{font-size:11px;padding:3px 10px;border-radius:var(--r-pill);
+              background:rgba(14,156,138,.16);color:var(--primary-dark);flex:none}
+
+  .mini{display:flex;align-items:center;gap:4px;padding:7px 12px;border-radius:var(--r-pill);
+        background:rgba(255,255,255,.52);border:1px solid var(--glass-brd-2);cursor:pointer;flex:none;
+        max-width:132px;font-size:11px;backdrop-filter:var(--blur-s);box-shadow:var(--sh-in)}
+  .mini .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);color:var(--sub)}
+  .mini:active{background:var(--glass-hi)}
+
+  .crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:2px;padding:8px 10px;background:var(--glass);
+          border:1px solid var(--glass-brd);border-radius:var(--r-pill);font-size:12.5px;font-family:var(--mono);
+          backdrop-filter:var(--blur);box-shadow:var(--sh-in)}
+  .crumbs span{padding:4px 10px;border-radius:var(--r-pill);cursor:pointer;color:var(--sub);transition:background .15s}
+  .crumbs span:active{background:rgba(14,156,138,.14)}
+  .crumbs span.cur{color:var(--primary-dark);background:rgba(14,156,138,.14);font-weight:500}
+  .crumbs i{color:#C2CAD6;font-style:normal;padding:0 1px}
+
+  .rmfoot{position:sticky;bottom:0;margin-top:16px;padding:14px 0;
+          background:linear-gradient(180deg,rgba(241,245,250,0),rgba(240,245,250,.82) 30%,rgba(239,244,250,.96));
+          backdrop-filter:var(--blur-s);border-radius:0 0 var(--r-xl) var(--r-xl)}
+  .rmpath{display:flex;align-items:baseline;gap:8px;font-size:12px;color:var(--muted)}
+  .rmpath b{font-weight:400;font-size:12.5px;font-family:var(--mono);color:var(--text);flex:1;min-width:0;
+            overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+  #rmMkName{width:100%;border:0;outline:0;background:transparent;font-size:14px;
+            font-family:var(--font);color:var(--text);padding:4px 0}
+  #rmMkName::placeholder{color:var(--muted)}
+
+  .toast{position:absolute;left:50%;bottom:104px;transform:translate(-50%,14px);
+         background:rgba(18,26,35,.88);color:#fff;font-size:13px;padding:12px 20px;border-radius:var(--r-pill);
+         opacity:0;pointer-events:none;transition:all .28s cubic-bezier(.3,1.2,.5,1);white-space:nowrap;z-index:30;
+         backdrop-filter:blur(14px) saturate(180%);box-shadow:0 18px 40px -18px rgba(0,0,0,.6)}
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+
+  /* ============================================================================
+     以下三段同步自 client/src/styles/tokens.css（2026-10-12）。
+
+     prototype.html 是设计源头，tokens.css 头部写着「改这里要同步改原型」——
+     改了不改，从某一天起「设计稿上是什么样」和「手机上是什么样」就会分叉，
+     而分叉之后没人知道该信哪一个。
+
+     本次只补**令牌与降级规则**，不动任何布局尺寸：插入前后页面观感完全一致。
+     ============================================================================ */
+
+  /* 状态色语义。列表、进度、分片网格都按它上色：
+     青绿=已完成/已落盘 · 蓝=传输中 · 橙=待备份 · 灰=已跳过/待续传 · 红=失败需人工介入 */
+  :root{
+    --st-done:var(--primary);
+    --st-running:var(--info);
+    --st-pending:var(--warn);
+    --st-idle:var(--muted);
+    --st-failed:var(--danger);
+  }
+
+  /* 安全区与底部悬浮件的几何。
+     真机的全面屏手势条会盖住贴底元素。需要让开 TabBar 的容器一律用
+     --tabbar-space 算，不要手写 75px —— 那是「67 + 8」心算出来的数字，
+     改一次 TabBar 高度就会漏改每一页。H5 下 env() 回退到 0px，算出来与旧值相等。 */
+  :root{
+    --safe-b:env(safe-area-inset-bottom,0px);
+    --tabbar-h:67px;
+    --tabbar-gap:8px;
+    --tabbar-space:calc(var(--tabbar-h) + var(--tabbar-gap) + var(--safe-b));
+  }
+
+  /* 降级其一：跟随系统「减少透明度」偏好。
+     Android 中低端机上大面积 backdrop-filter 是实打实的滚动开销，
+     这个兜底比事后优化有用得多。 */
+  @media (prefers-reduced-transparency: reduce){
+    :root{
+      --glass:#ffffff;
+      --glass-2:#f7fafd;
+      --glass-hi:#ffffff;
+      --glass-brd:rgba(16,24,40,.08);
+      --blur:none;
+      --blur-s:none;
+    }
+  }
+
+  /* 降级其二：两个类落在同一组变量上，语义不同。
+       .perf-low     长列表滚动中临时挂上，停稳 120ms 后摘掉（滚动时最吃不住模糊）
+       .perf-simple  常驻简化：用户手选，或低端设备（RAM < 4 GB / Android < 10）自动开启
+     由 client/src/platform/perf.ts 挂在 document.body 上 —— 自定义属性会继承，
+     所以挂一处就对所有页面生效，不必逐页写 :class（逐页写一定会漏页，
+     而漏掉的那页只会表现为「就这一页还是糊的」）。
+     只覆盖 --blur / --glass，不动尺寸与间距：开关外观不该让页面跳动。 */
+  .perf-low,
+  .perf-simple{
+    --blur:none;
+    --blur-s:none;
+    --glass:rgba(255,255,255,.94);
+    --glass-2:rgba(255,255,255,.90);
+  }
+
+</style>
+</head>
+<body>
+
+<div class="stage">
+
+  <aside class="brief">
+    <h1>NAS 同步 · 交互原型</h1>
+    <p class="sub">手机资料自动归档到个人 NAS。左侧可直接点击操作：切标签页、开关备份源、勾选目录、选 NAS 落点、点进传输详情看分片断点。</p>
+
+    <h2>怎么试</h2>
+    <ul>
+      <li>底部标签在五个主页面之间切换</li>
+      <li>概览页进度环和速度是实时在跑的</li>
+      <li><b>相册 / 文件页每行下面都有落点，点它进 NAS 目录选择器</b></li>
+      <li>选择器里下钻目录、切子目录规则，底部实时预览最终路径</li>
+      <li>点「选择此目录」返回，原页面的路径会跟着变</li>
+      <li>传输详情里能看到分片逐格填满</li>
+      <li>我的 → 连接设置，看双地址冗余与默认落点</li>
+    </ul>
+
+    <h2>色板</h2>
+    <div class="swatches">
+      <i style="background:#0B7A6C"></i>
+      <i style="background:#0E9C8A"></i>
+      <i style="background:#5FCDBB"></i>
+      <i style="background:#E4F6F1"></i>
+      <i style="background:#378ADD"></i>
+      <i style="background:#EF9F27"></i>
+      <i style="background:#E24B4A"></i>
+    </div>
+
+    <p class="notes">
+      <b>视觉语言</b><br>
+      磨玻璃 = 层级。卡片浮在彩色光斑上，透出下层内容，靠白色描边和上缘高光立起来。<br>
+      胶囊 = 状态。所有可点元素全圆角，选中态一律是实心主色胶囊，不用描边做选中。<br><br>
+      <b>状态色语义</b><br>
+      青绿 = 已完成 / 已落盘<br>
+      蓝色 = 传输中<br>
+      橙色 = 待备份<br>
+      灰色 = 已跳过 / 待续传<br>
+      红色 = 失败，需人工介入<br><br>
+      <b>落点模型</b><br>
+      落点 = 根目录 + 子目录规则。<br>
+      每个同步源可以各指一处，不设置就继承全局默认。<br>
+      任务一旦入队落点即固定，中途改设置不会让已排队任务跑偏。<br><br>
+      <b>关键取舍</b><br>
+      NAS 是归档，不是镜像。手机删了文件默认不联动删除，避免误删连带毁掉备份。
+    </p>
+  </aside>
+
+  <div class="phone">
+    <div class="screen">
+      <div class="statusbar">
+        <span>9:41</span>
+        <span class="r">
+          <span class="bars"><i></i><i></i><i></i><i></i></span>
+          <span>WiFi</span>
+          <span class="batt"><s></s></span>
+        </span>
+      </div>
+
+      <div class="viewport">
+
+        <section class="view on" id="v-overview">
+          <div class="hdr">
+            <div class="ttl">同步<small id="conn-line">HeRui-NAS · 内网 12ms</small></div>
+            <div class="iconbtn" onclick="toast('这里放设备切换与快捷操作')">···</div>
+          </div>
+
+          <div class="card pad">
+            <div class="hero">
+              <svg width="92" height="92" viewBox="0 0 92 92" style="flex:none">
+                <circle cx="46" cy="46" r="38" fill="none" stroke="rgba(14,156,138,.16)" stroke-width="8"/>
+                <circle id="ring" cx="46" cy="46" r="38" fill="none" stroke="#0E9C8A" stroke-width="8"
+                        stroke-linecap="round" stroke-dasharray="0 239" transform="rotate(-90 46 46)"/>
+                <text id="ringTxt" x="46" y="48" font-size="19" font-weight="500" fill="#121A23"
+                      text-anchor="middle" dominant-baseline="central">78%</text>
+              </svg>
+              <div style="min-width:0;flex:1">
+                <div style="display:flex;align-items:center;gap:6px;margin-bottom:7px">
+                  <span class="livedot"></span>
+                  <span style="font-size:15px;font-weight:500" id="heroTitle">正在备份相册</span>
+                </div>
+                <div style="font-size:12px;color:var(--sub);line-height:1.8" id="heroMeta">
+                  42 / 54 项 · 1.2 GB / 1.6 GB<br>18.4 MB/s · 剩余约 1 分 20 秒
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="metrics" style="margin-top:12px">
+            <div class="metric"><div class="l">已完成</div><div class="v" id="mDone">12,480</div></div>
+            <div class="metric"><div class="l">待备份</div><div class="v" style="color:var(--warn)" id="mPend">32</div></div>
+            <div class="metric"><div class="l">秒传跳过</div><div class="v" style="color:var(--primary)" id="mSkip">316</div></div>
+          </div>
+
+          <div class="sect">最近同步 <a onclick="go('queue')">查看队列</a></div>
+          <div class="rows">
+            <div class="row tap" onclick="go('detail','overview')">
+              <div class="thumb">HEIC</div>
+              <div class="main"><div class="n">IMG_2048.HEIC</div><div class="m">4.2 MB · 10:24</div></div>
+              <span class="tag" style="color:var(--primary)">完成</span>
+            </div>
+            <div class="row tap" onclick="go('detail','overview')">
+              <div class="thumb b">MP4</div>
+              <div class="main"><div class="n">VID_20261008_4K.mp4</div><div class="m">2.6 GB · 10:22</div></div>
+              <span class="tag" style="color:var(--info)" id="rowPct">54%</span>
+            </div>
+            <div class="row tap" onclick="toast('该文件已存在同名不同内容的副本，按策略保留两份')">
+              <div class="thumb b">PDF</div>
+              <div class="main"><div class="n">项目方案_v3.pdf</div><div class="m">18.6 MB · 10:19</div></div>
+              <span class="tag" style="color:var(--muted)">已跳过</span>
+            </div>
+          </div>
+
+          <div class="sect">存储配额</div>
+          <div class="card pad">
+            <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--sub);margin-bottom:9px">
+              <span>手机占用 84.2 GB</span><span>NAS 剩余 3.4 TB</span>
+            </div>
+            <div class="prog ok"><s style="width:62%"></s></div>
+            <div style="font-size:12px;color:var(--muted);margin-top:9px">累计归档 1.28 TB · 按日期分目录存放</div>
+          </div>
+        </section>
+
+        <section class="view" id="v-albums">
+          <div class="hdr"><div class="ttl">相册备份</div></div>
+
+          <div class="card pad" style="display:flex;align-items:center;gap:14px">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:500">自动备份</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:4px">已备份 12,480 项 · 占用 84.2 GB</div>
+            </div>
+            <div class="sw" id="swAuto" onclick="toggleSw(this,'自动备份')"><s></s></div>
+          </div>
+
+          <div class="chips" style="margin-top:12px">
+            <div class="chip on" onclick="toggleChip(this)">仅 WiFi</div>
+            <div class="chip" onclick="toggleChip(this)">仅充电时</div>
+            <div class="chip" onclick="toggleChip(this)">允许蜂窝网络</div>
+          </div>
+
+          <div class="banner warn" style="margin-top:14px">
+            <div style="flex:1">
+              <div class="t">当前策略：仅 WiFi + 不限制电量</div>
+              <div class="d">回家连上 WiFi 后会自动唤醒备份，4G 下不消耗流量。</div>
+            </div>
+          </div>
+
+          <div class="sect">备份源与落点</div>
+          <div class="rows">
+            <div class="row" style="display:block">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="thumb"></div>
+                <div class="main"><div class="n">相机胶卷</div><div class="m">8,420 项 · 62.1 GB · 含 42 个视频</div></div>
+                <div class="sw" onclick="toggleSw(this,'相机胶卷')"><s></s></div>
+              </div>
+              <div class="tgt" id="tgt-album-cam" onclick="go('remote','albums','album-cam')">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#0B7A6C" stroke-width="1.3" style="flex:none"><path d="M1.8 4.6c0-.8.7-1.5 1.5-1.5h3l1.4 1.9h5.5c.8 0 1.5.7 1.5 1.5v5.4c0 .8-.7 1.5-1.5 1.5H3.3c-.8 0-1.5-.7-1.5-1.5z"/></svg>
+                <span class="p">/volume1/photo/2026</span>
+                <span class="badge">按日期</span>
+                <svg class="chev" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+            <div class="row" style="display:block">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="thumb"></div>
+                <div class="main"><div class="n">截图</div><div class="m">1,203 项 · 2.4 GB</div></div>
+                <div class="sw" onclick="toggleSw(this,'截图')"><s></s></div>
+              </div>
+              <div class="tgt" id="tgt-album-shot" onclick="go('remote','albums','album-shot')">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#0B7A6C" stroke-width="1.3" style="flex:none"><path d="M1.8 4.6c0-.8.7-1.5 1.5-1.5h3l1.4 1.9h5.5c.8 0 1.5.7 1.5 1.5v5.4c0 .8-.7 1.5-1.5 1.5H3.3c-.8 0-1.5-.7-1.5-1.5z"/></svg>
+                <span class="p">/volume1/photo/2026</span>
+                <span class="badge">按日期</span>
+                <svg class="chev" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+            <div class="row" style="display:block">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="thumb g"></div>
+                <div class="main"><div class="n" style="color:var(--muted)">微信</div><div class="m">3,011 项 · 未启用</div></div>
+                <div class="sw off" onclick="toggleSw(this,'微信')"><s></s></div>
+              </div>
+              <div class="tgt" id="tgt-album-wechat" onclick="go('remote','albums','album-wechat')">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#0B7A6C" stroke-width="1.3" style="flex:none"><path d="M1.8 4.6c0-.8.7-1.5 1.5-1.5h3l1.4 1.9h5.5c.8 0 1.5.7 1.5 1.5v5.4c0 .8-.7 1.5-1.5 1.5H3.3c-.8 0-1.5-.7-1.5-1.5z"/></svg>
+                <span class="p">/volume1/photo/wechat</span>
+                <span class="badge">按日期</span>
+                <svg class="chev" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+            <div class="row" style="display:block">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="thumb"></div>
+                <div class="main"><div class="n">下载</div><div class="m">640 项 · 19.7 GB</div></div>
+                <div class="sw" onclick="toggleSw(this,'下载')"><s></s></div>
+              </div>
+              <div class="tgt" id="tgt-album-dl" onclick="go('remote','albums','album-dl')">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#0B7A6C" stroke-width="1.3" style="flex:none"><path d="M1.8 4.6c0-.8.7-1.5 1.5-1.5h3l1.4 1.9h5.5c.8 0 1.5.7 1.5 1.5v5.4c0 .8-.7 1.5-1.5 1.5H3.3c-.8 0-1.5-.7-1.5-1.5z"/></svg>
+                <span class="p">/volume1/photo/2026</span>
+                <span class="badge">按日期</span>
+                <svg class="chev" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+          </div>
+
+          <div class="sect">格式处理</div>
+          <div class="rows">
+            <div class="row">
+              <div class="main"><div class="n">保留 HEIC 原图</div><div class="m">不做转码，画质无损</div></div>
+              <div class="sw" onclick="toggleSw(this,'保留 HEIC 原图')"><s></s></div>
+            </div>
+            <div class="row">
+              <div class="main"><div class="n">Live Photo 伴生文件</div><div class="m">同时同步 .mov，成对存放</div></div>
+              <div class="sw" onclick="toggleSw(this,'Live Photo 伴生文件')"><s></s></div>
+            </div>
+          </div>
+
+          <div style="margin:18px 0 6px" class="btn" onclick="toast('已加入队列：32 项待备份')">立即备份</div>
+          <div style="text-align:center;font-size:12px;color:var(--muted);padding-bottom:12px">
+            上次同步：今天 10:24 · 已跳过 316 项重复
+          </div>
+        </section>
+
+        <section class="view" id="v-files">
+          <div class="hdr"><div class="ttl">文件同步<small>勾选要持续同步到 NAS 的目录</small></div></div>
+
+          <div class="sect">同步目录 → NAS 落点</div>
+          <div class="rows">
+            <div class="row tap" onclick="toggleChk(this)">
+              <div class="chk on"></div>
+              <div class="main"><div class="n">/Download</div><div class="m">640 项 · 19.7 GB</div></div>
+              <div class="mini" id="tgt-folder-dl" onclick="event.stopPropagation();go('remote','files','folder-dl')">
+                <span class="p">/volume1/documents</span>
+                <svg width="11" height="11" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" style="flex:none"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+            <div class="row tap" onclick="toggleChk(this)">
+              <div class="chk on"></div>
+              <div class="main"><div class="n">/Documents</div><div class="m">128 项 · 1.4 GB</div></div>
+              <div class="mini" id="tgt-folder-doc" onclick="event.stopPropagation();go('remote','files','folder-doc')">
+                <span class="p">/volume1/documents</span>
+                <svg width="11" height="11" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" style="flex:none"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+            <div class="row tap" onclick="toggleChk(this)">
+              <div class="chk on"></div>
+              <div class="main"><div class="n">/Pictures/WeChat</div><div class="m">3,011 项 · 8.2 GB</div></div>
+              <div class="mini" id="tgt-folder-wx" onclick="event.stopPropagation();go('remote','files','folder-wx')">
+                <span class="p">/volume1/photo/wechat</span>
+                <svg width="11" height="11" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" style="flex:none"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+            <div class="row tap" onclick="toggleChk(this)">
+              <div class="chk"></div>
+              <div class="main"><div class="n" style="color:var(--muted)">/Music</div><div class="m">412 项 · 5.6 GB</div></div>
+              <div class="mini" id="tgt-folder-music" onclick="event.stopPropagation();go('remote','files','folder-music')">
+                <span class="p">/volume1/media</span>
+                <svg width="11" height="11" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" style="flex:none"><path d="M5 3l4 4-4 4"/></svg>
+              </div>
+            </div>
+            <div class="row off">
+              <div class="chk" style="background:rgba(148,163,184,.18);border-color:transparent"></div>
+              <div class="main"><div class="n">/Android/data</div><div class="m" style="color:var(--danger)">系统目录 · 默认排除</div></div>
+            </div>
+          </div>
+
+          <div class="sect">类型过滤</div>
+          <div class="chips">
+            <div class="chip on" onclick="pickChip(this)">全部</div>
+            <div class="chip" onclick="pickChip(this)">文档</div>
+            <div class="chip" onclick="pickChip(this)">图片</div>
+            <div class="chip" onclick="pickChip(this)">压缩包</div>
+            <div class="chip" onclick="pickChip(this)">自定义</div>
+          </div>
+
+          <div class="sect">排除规则</div>
+          <div class="rows">
+            <div class="row">
+              <div class="main"><div class="n">跳过小于 64 KB 的文件</div><div class="m">过滤缩略图缓存与临时文件</div></div>
+              <div class="sw" onclick="toggleSw(this,'跳过小文件')"><s></s></div>
+            </div>
+            <div class="row tap" onclick="toast('支持按扩展名白名单 / 黑名单，例如只同步 pdf,docx,xlsx')">
+              <div class="main"><div class="n">扩展名规则</div><div class="m">未设置</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+          </div>
+
+          <div class="note" style="margin:16px 0 12px">命中 4 个目录 · 共 4,219 项 · 预计占用 34.9 GB</div>
+        </section>
+
+        <section class="view" id="v-queue">
+          <div class="hdr">
+            <div class="ttl">传输队列</div>
+            <span style="font-size:13px;color:var(--primary);cursor:pointer" onclick="toast('全部任务已暂停，分片进度已保存')">全部暂停</span>
+          </div>
+
+          <div class="seg">
+            <div class="on" data-f="run" onclick="seg(this)">进行中 2</div>
+            <div data-f="fail" onclick="seg(this)">失败 1</div>
+            <div data-f="done" onclick="seg(this)">已完成</div>
+          </div>
+
+          <div class="rows" id="qRun">
+            <div class="row" style="display:block;padding:14px">
+              <div style="display:flex;align-items:center;gap:12px;margin-bottom:11px">
+                <div class="thumb b">MP4</div>
+                <div class="main">
+                  <div class="n">VID_20261008_4K.mp4</div>
+                  <div class="m" id="q1meta">1.4 GB / 2.6 GB · 18.4 MB/s</div>
+                </div>
+                <div class="iconbtn" style="width:32px;height:32px;border-radius:999px" onclick="toast('已暂停，350 / 650 分片进度已保存')">
+                  <svg width="12" height="12" viewBox="0 0 12 12" style="color:var(--muted)"><rect x="3" y="2.5" width="2" height="7" rx=".8" fill="currentColor"/><rect x="7" y="2.5" width="2" height="7" rx=".8" fill="currentColor"/></svg>
+                </div>
+              </div>
+              <div class="prog"><s id="q1bar" style="width:54%"></s></div>
+              <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:8px">
+                <span id="q1chunk">分片 350 / 650 · 断点已记录</span><span id="q1eta">剩余 1 分 06 秒</span>
+              </div>
+            </div>
+            <div class="row" style="display:block;padding:14px">
+              <div style="display:flex;align-items:center;gap:12px;margin-bottom:11px">
+                <div class="thumb">HEIC</div>
+                <div class="main">
+                  <div class="n">IMG_2049.HEIC</div>
+                  <div class="m" id="q2meta">3.8 MB / 4.2 MB · 6.2 MB/s</div>
+                </div>
+                <div class="iconbtn" style="width:32px;height:32px;border-radius:999px" onclick="toast('已暂停')">
+                  <svg width="12" height="12" viewBox="0 0 12 12" style="color:var(--muted)"><rect x="3" y="2.5" width="2" height="7" rx=".8" fill="currentColor"/><rect x="7" y="2.5" width="2" height="7" rx=".8" fill="currentColor"/></svg>
+                </div>
+              </div>
+              <div class="prog"><s id="q2bar" style="width:90%"></s></div>
+            </div>
+          </div>
+
+          <div class="rows" id="qFail" style="display:none">
+            <div class="row" style="border-color:var(--danger-line)">
+              <div class="thumb r">MOV</div>
+              <div class="main">
+                <div class="n">IMG_1998.MOV</div>
+                <div class="m" style="color:var(--danger)">网络中断 · 已自动重试 2 次</div>
+              </div>
+              <div class="btn ghost sm" style="padding:8px 14px;flex:none" onclick="toast('已重新加入队列')">重试</div>
+            </div>
+            <div class="row">
+              <div class="thumb r">JPG</div>
+              <div class="main">
+                <div class="n">IMG_1876.JPG</div>
+                <div class="m" style="color:var(--danger)">NAS 空间不足 · 需清理后重试</div>
+              </div>
+              <div class="btn ghost sm" style="padding:8px 14px;flex:none" onclick="toast('已打开 NAS 存储管理')">处理</div>
+            </div>
+          </div>
+
+          <div class="rows" id="qDone" style="display:none">
+            <div class="row"><div class="thumb">JPG</div><div class="main"><div class="n">IMG_2047.JPG</div><div class="m">3.1 MB · 用时 0.2 秒 · 秒传</div></div><span class="tag" style="color:var(--primary)">完成</span></div>
+            <div class="row"><div class="thumb">JPG</div><div class="main"><div class="n">IMG_2046.JPG</div><div class="m">2.9 MB · 用时 0.3 秒</div></div><span class="tag" style="color:var(--primary)">完成</span></div>
+            <div class="row"><div class="thumb b">PDF</div><div class="main"><div class="n">项目方案_v3.pdf</div><div class="m">18.6 MB · 同名同内容，已跳过</div></div><span class="tag" style="color:var(--muted)">跳过</span></div>
+            <div class="row"><div class="thumb b">ZIP</div><div class="main"><div class="n">素材包_2026Q3.zip</div><div class="m">412 MB · 用时 22 秒</div></div><span class="tag" style="color:var(--primary)">完成</span></div>
+          </div>
+
+          <div style="margin-top:16px" class="card pad">
+            <div class="kv"><span>并发上传数</span><b>3</b></div>
+            <div class="kv"><span>上行限速</span><b>不限速</b></div>
+            <div class="kv"><span>本次累计</span><b id="qTotal">1.2 GB</b></div>
+            <div class="kv"><span>当前链路</span><b style="color:var(--primary)">内网 92 MB/s</b></div>
+          </div>
+        </section>
+
+        <section class="view" id="v-profile">
+          <div class="hdr"><div class="ttl">我的</div></div>
+
+          <div class="card pad" style="display:flex;align-items:center;gap:14px">
+            <div style="width:48px;height:48px;border-radius:16px;background:var(--primary-soft);
+                        display:flex;align-items:center;justify-content:center;font-size:16px;
+                        font-weight:500;color:var(--primary-dark);flex:none">何</div>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:500">何睿</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px">Pixel 9 Pro · 已授权 2 台设备</div>
+            </div>
+          </div>
+
+          <div class="sect">连接</div>
+          <div class="rows">
+            <div class="row tap" onclick="go('connect','profile')">
+              <div class="thumb"></div>
+              <div class="main"><div class="n">NAS 连接设置</div><div class="m">HeRui-NAS · 内网 192.168.88.10</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+            <div class="row tap" onclick="toast('每台设备独立令牌，可单独吊销')">
+              <div class="thumb"></div>
+              <div class="main"><div class="n">设备管理</div><div class="m">2 台已授权</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+          </div>
+
+          <div class="sect">同步策略</div>
+          <div class="rows">
+            <div class="row tap" onclick="toast('支持：保留两份 / 覆盖 / 跳过')">
+              <div class="main"><div class="n">同名冲突处理</div><div class="m">保留两份</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+            <div class="row">
+              <div class="main"><div class="n">手机删除后同步删除 NAS</div><div class="m">关闭更安全，NAS 作为归档不被误删</div></div>
+              <div class="sw off" onclick="toggleSw(this,'手机删除联动')"><s></s></div>
+            </div>
+            <div class="row">
+              <div class="main"><div class="n">仅 WiFi 下自动同步</div><div class="m">避免消耗蜂窝流量</div></div>
+              <div class="sw" onclick="toggleSw(this,'仅 WiFi 自动同步')"><s></s></div>
+            </div>
+          </div>
+
+          <div class="sect">数据</div>
+          <div class="rows">
+            <div class="row tap" onclick="toast('照片 1.02 TB · 视频 214 GB · 文档 46 GB')">
+              <div class="main"><div class="n">存储与统计</div><div class="m">累计归档 1.28 TB</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+            <div class="row tap" onclick="toast('NAS 回收站保留 30 天，到期自动清理')">
+              <div class="main"><div class="n">NAS 回收站</div><div class="m">保留 30 天</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+          </div>
+
+          <div style="height:16px"></div>
+        </section>
+
+        <section class="view" id="v-connect">
+          <div class="hdr">
+            <div class="back" onclick="back()">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="#6B7280" stroke-width="1.7"><path d="M10 3.5L5.5 8 10 12.5"/></svg>
+            </div>
+            <div class="ttl">连接设置</div>
+          </div>
+
+          <div class="card pad" style="display:flex;align-items:center;gap:14px">
+            <div style="width:44px;height:44px;border-radius:14px;background:var(--primary-soft);
+                        display:flex;align-items:center;justify-content:center;flex:none">
+              <svg width="22" height="22" viewBox="0 0 18 18" fill="none" stroke="#0B7A6C" stroke-width="1.4">
+                <rect x="2" y="4" width="14" height="5" rx="1.6"/><rect x="2" y="11" width="14" height="5" rx="1.6"/>
+                <circle cx="5" cy="6.5" r=".9" fill="#0B7A6C" stroke="none"/><circle cx="5" cy="13.5" r=".9" fill="#0B7A6C" stroke="none"/>
+              </svg>
+            </div>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:15px;font-weight:500">HeRui-NAS</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px">DS923+ · 剩余 3.4 TB</div>
+            </div>
+            <span style="font-size:12px;color:var(--primary);flex:none">已连接</span>
+          </div>
+
+          <div class="banner ok" style="margin-top:12px">
+            <div style="flex:1">
+              <div class="t">内网链路正常</div>
+              <div class="d">上行 92 MB/s · 延迟 12 ms · TLS 1.3</div>
+            </div>
+          </div>
+
+          <div class="sect">地址与凭据</div>
+          <div class="rows">
+            <div class="row">
+              <div class="main"><div class="m">内网地址（优先）</div><div class="n" style="margin-top:3px;font-family:var(--mono);font-size:13px">192.168.88.10:8443</div></div>
+              <span class="chip on" style="flex:none;cursor:default">使用中</span>
+            </div>
+            <div class="row">
+              <div class="main"><div class="m">外网地址（兜底）</div><div class="n" style="margin-top:3px;font-family:var(--mono);font-size:13px">nas.herui.dev:443</div></div>
+              <span class="tag" style="color:var(--muted)">待机</span>
+            </div>
+            <div class="row tap" onclick="toast('设备令牌可随时在 NAS 后台吊销')">
+              <div class="main"><div class="m">账号 · 设备令牌</div><div class="n" style="margin-top:3px">herui · 本机已授权</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+            <div class="row tap" onclick="go('remote','connect','default')">
+              <div class="main"><div class="m">默认落点根目录（新来源继承此设置）</div><div class="n" id="tgt-default" style="margin-top:3px;font-family:var(--mono);font-size:13px">/volume1/phone-backup</div></div>
+              <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
+            </div>
+          </div>
+
+          <div class="sect">安全</div>
+          <div class="rows">
+            <div class="row">
+              <div class="main"><div class="n">TLS 证书指纹</div>
+                <div class="m" style="font-family:var(--mono)">3A:9F:2C:71:0E:5B:88:D4:F1:20</div></div>
+            </div>
+            <div class="row" style="display:block">
+              <div style="font-size:14px">应用层加密</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px">开启后 NAS 上只存密文，密钥仅保存在本机</div>
+              <div class="banner err" style="margin-top:11px">
+                <div style="flex:1">
+                  <div class="t">开启后无法在 NAS 端浏览缩略图</div>
+                  <div class="d">也无法使用 NAS 自带的相册与 AI 分类功能。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style="margin:18px 0 14px" class="btn" onclick="toast('连接正常 · 延迟 12 ms · 上行 92 MB/s')">保存并测试连接</div>
+        </section>
+
+        <section class="view" id="v-remote">
+          <div class="hdr">
+            <div class="back" onclick="back()">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="#6B7280" stroke-width="1.7"><path d="M10 3.5L5.5 8 10 12.5"/></svg>
+            </div>
+            <div class="ttl">选择 NAS 目录<small id="rmSub">落点设置</small></div>
+          </div>
+
+          <div class="crumbs" id="rmCrumbs"></div>
+
+          <div class="sect">常用位置</div>
+          <div class="chips">
+            <div class="chip" onclick="rmJump('/volume1/photo')">photo</div>
+            <div class="chip" onclick="rmJump('/volume1/documents')">documents</div>
+            <div class="chip" onclick="rmJump('/volume1/phone-backup')">phone-backup</div>
+            <div class="chip" onclick="rmJump('/volume1/media')">media</div>
+          </div>
+
+          <div class="sect">目录 <a onclick="rmJump('/volume1')">回到根目录</a></div>
+          <div class="rows" id="rmList"></div>
+          <div class="rows" id="rmMkBox" style="display:none;margin-top:10px">
+            <div class="row">
+              <div class="thumb g">+</div>
+              <div class="main"><input id="rmMkName" placeholder="新文件夹名称"></div>
+              <div class="btn sm" style="padding:9px 14px;flex:none" onclick="rmMkOk()">创建</div>
+            </div>
+          </div>
+
+          <div class="sect">子目录规则</div>
+          <div class="chips" id="rmLayout">
+            <div class="chip" data-l="date" onclick="rmLayout(this)">按日期</div>
+            <div class="chip" data-l="album" onclick="rmLayout(this)">按相册名</div>
+            <div class="chip" data-l="flat" onclick="rmLayout(this)">平铺</div>
+            <div class="chip" data-l="custom" onclick="rmLayout(this)">自定义</div>
+          </div>
+
+          <div class="note" id="rmPreview" style="margin-top:12px"></div>
+
+          <div class="rmfoot">
+            <div class="rmpath"><span>落点根目录</span><b id="rmSel">/volume1</b></div>
+            <div class="btnrow" style="margin-top:10px">
+              <div class="btn ghost" style="flex:1" onclick="rmMkToggle()">新建文件夹</div>
+              <div class="btn" style="flex:1.7" onclick="rmConfirm()">选择此目录</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="v-detail">
+          <div class="hdr">
+            <div class="back" onclick="back()">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="#6B7280" stroke-width="1.7"><path d="M10 3.5L5.5 8 10 12.5"/></svg>
+            </div>
+            <div class="ttl">传输详情</div>
+          </div>
+
+          <div class="card pad">
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:13px">
+              <div class="thumb b" style="width:38px;height:38px;border-radius:11px">MP4</div>
+              <div style="flex:1;min-width:0">
+                <div class="n" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">VID_20261008_4K.mp4</div>
+                <div class="m" style="font-size:12px;color:var(--muted);margin-top:3px">2.6 GB · 相机胶卷 · 3840×2160</div>
+              </div>
+            </div>
+            <div class="prog"><s id="dBar" style="width:54%"></s></div>
+            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:11px">
+              <span style="font-size:26px;font-weight:500;font-variant-numeric:tabular-nums" id="dPct">54%</span>
+              <span style="font-size:12px;color:var(--sub)" id="dMeta">1.4 GB / 2.6 GB · 18.4 MB/s</span>
+            </div>
+          </div>
+
+          <div class="card pad" style="margin-top:12px">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:11px">
+              <span style="font-size:14px;font-weight:500">分片进度</span>
+              <span style="font-size:12px;color:var(--muted)">每格 5 片 · 4 MB / 片</span>
+            </div>
+            <div class="grid" id="chunkGrid"></div>
+            <div class="legend">
+              <span><s style="background:var(--primary)"></s>已落盘</span>
+              <span><s style="background:#85B7EB"></s>传输中</span>
+              <span><s style="background:var(--track)"></s>待续传</span>
+            </div>
+          </div>
+
+          <div class="note" style="margin-top:12px" id="dNote">
+            断点已记录：350 / 650 片。中断后恢复只补 300 片，不重传已落盘部分。
+          </div>
+
+          <div class="sect">落盘位置</div>
+          <div class="rows">
+            <div class="row">
+              <div class="main"><div class="m">服务端路径</div>
+                <div class="n" style="margin-top:3px;font-family:var(--mono);font-size:12px">/phone-backup/Pixel9Pro/2026/10/</div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="main"><div class="m">内容指纹</div>
+                <div class="n" style="margin-top:3px;font-family:var(--mono);font-size:12px">8f3a…c41d (sha256)</div>
+              </div>
+              <span class="tag" style="color:var(--primary)">已校验</span>
+            </div>
+          </div>
+
+          <div class="btnrow" style="margin:18px 0 14px">
+            <div class="btn ghost" style="flex:1" onclick="toast('已暂停，分片进度已保存')">暂停</div>
+            <div class="btn" style="flex:1" onclick="toast('已提升到队首，优先传输')">提升优先级</div>
+          </div>
+        </section>
+
+      </div>
+
+      <nav class="tabbar">
+        <div class="tab on" data-t="overview" onclick="tab(this)">
+          <svg width="21" height="21" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.6"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.6"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.6"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.6"/></svg>
+          概览
+        </div>
+        <div class="tab" data-t="albums" onclick="tab(this)">
+          <svg width="21" height="21" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="3" width="13" height="10" rx="2"/><circle cx="5.8" cy="6.8" r="1.4"/><path d="M2.5 12.5l3.2-2.8 2.3 1.9 2.1-1.6 3.4 2.5"/></svg>
+          相册
+        </div>
+        <div class="tab" data-t="files" onclick="tab(this)">
+          <svg width="21" height="21" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.8 4.6c0-.8.7-1.5 1.5-1.5h3l1.4 1.9h5.5c.8 0 1.5.7 1.5 1.5v5.4c0 .8-.7 1.5-1.5 1.5H3.3c-.8 0-1.5-.7-1.5-1.5z"/></svg>
+          文件
+        </div>
+        <div class="tab" data-t="queue" onclick="tab(this)">
+          <svg width="21" height="21" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5h11M2.5 8.5h11M2.5 12.5h6.5"/></svg>
+          队列
+        </div>
+        <div class="tab" data-t="profile" onclick="tab(this)">
+          <svg width="21" height="21" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5.4" r="2.7"/><path d="M3 14c0-2.8 2.3-4.2 5-4.2s5 1.4 5 4.2"/></svg>
+          我的
+        </div>
+      </nav>
+
+      <div class="toast" id="toast"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  var history = ['overview'];
+  var TOAST_T = null;
+
+  window.go = function(id, from, src){
+    if (from) history.push(from);
+    if (id === 'remote') rmEnter(from, src);
+    show(id);
+  };
+  window.tab = function(el){
+    history = [el.dataset.t];
+    document.querySelectorAll('.tab').forEach(function(t){ t.classList.toggle('on', t === el); });
+    show(el.dataset.t, true);
+  };
+  window.back = function(){
+    history.pop();
+    var id = history[history.length - 1] || 'overview';
+    show(id, true);
+  };
+
+  function show(id, syncTab){
+    document.querySelectorAll('.view').forEach(function(v){
+      v.classList.toggle('on', v.id === 'v-' + id);
+    });
+    document.querySelector('.viewport').scrollTop = 0;
+    if (syncTab) {
+      document.querySelectorAll('.tab').forEach(function(t){
+        t.classList.toggle('on', t.dataset.t === id);
+      });
+    }
+  }
+
+  window.toast = function(msg){
+    var el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('on');
+    clearTimeout(TOAST_T);
+    TOAST_T = setTimeout(function(){ el.classList.remove('on'); }, 2200);
+  };
+
+  window.toggleSw = function(el, name){
+    el.classList.toggle('off');
+    var on = !el.classList.contains('off');
+    toast(name + (on ? ' 已开启' : ' 已关闭'));
+    var row = el.closest('.row');
+    if (row) row.classList.toggle('off', false);
+  };
+
+  window.toggleChip = function(el){
+    el.classList.toggle('on');
+    if (el.classList.contains('on') && el.textContent.indexOf('WiFi') > -1) {
+      toast('已限制为仅 WiFi 自动同步');
+    }
+  };
+
+  window.pickChip = function(el){
+    el.parentNode.querySelectorAll('.chip').forEach(function(c){ c.classList.remove('on'); });
+    el.classList.add('on');
+  };
+
+  window.toggleChk = function(row){
+    var c = row.querySelector('.chk');
+    c.classList.toggle('on');
+    c.innerHTML = c.classList.contains('on')
+      ? '<svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="#fff" stroke-width="1.7"><path d="M1.6 5.2l2.3 2.4L8.4 3"/></svg>'
+      : '';
+    toast(c.classList.contains('on') ? '已加入同步' : '已移出同步');
+  };
+
+  window.seg = function(el){
+    el.parentNode.querySelectorAll('div').forEach(function(d){ d.classList.remove('on'); });
+    el.classList.add('on');
+    var f = el.dataset.f;
+    document.getElementById('qRun').style.display  = f === 'run'  ? '' : 'none';
+    document.getElementById('qFail').style.display = f === 'fail' ? '' : 'none';
+    document.getElementById('qDone').style.display = f === 'done' ? '' : 'none';
+  };
+
+  document.querySelectorAll('.chk.on').forEach(function(c){
+    c.innerHTML = '<svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="#fff" stroke-width="1.7"><path d="M1.6 5.2l2.3 2.4L8.4 3"/></svg>';
+  });
+
+  /* ---------- NAS 目标目录选择 ---------- */
+
+  var LAYOUT_NAME = { date:'按日期', album:'按相册名', flat:'平铺', custom:'自定义' };
+
+  var FOLDER_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#0B7A6C" stroke-width="1.4">'
+    + '<path d="M1.8 4.6c0-.8.7-1.5 1.5-1.5h3l1.4 1.9h5.5c.8 0 1.5.7 1.5 1.5v5.4c0 .8-.7 1.5-1.5 1.5H3.3c-.8 0-1.5-.7-1.5-1.5z"/></svg>';
+  var FOLDER_ICON_G = FOLDER_ICON.replace('#0B7A6C', '#9AA3AF');
+
+  // 模拟 NAS 目录树。writable:false 的目录在真实场景由服务端 /fs/list 返回
+  var NAS = { name:'volume1', children:[
+    { name:'photo', writable:true, mtime:'10-08 10:24', children:[
+      { name:'2026', writable:true, mtime:'10-08 10:24', children:[
+        { name:'10', writable:true, mtime:'10-08 10:24', children:[] },
+        { name:'09', writable:true, mtime:'10-01 21:10', children:[] }
+      ]},
+      { name:'wechat', writable:true, mtime:'10-07 22:41', children:[] },
+      { name:'家庭', writable:true, mtime:'09-28 15:02', children:[] }
+    ]},
+    { name:'documents', writable:true, mtime:'10-07 21:03', children:[
+      { name:'工作', writable:true, mtime:'10-06 18:30', children:[] }
+    ]},
+    { name:'phone-backup', writable:true, mtime:'10-08 10:24', children:[] },
+    { name:'media', writable:true, mtime:'10-05 20:11', children:[] },
+    { name:'docker', writable:false, mtime:'09-12 09:00', children:[] }
+  ]};
+
+  // 每个同步源的落点。root + 子目录规则
+  var TARGETS = {
+    'album-cam':    { root:'/volume1/photo/2026',   layout:'date', label:'相机胶卷' },
+    'album-shot':   { root:'/volume1/photo/2026',   layout:'date', label:'截图' },
+    'album-wechat': { root:'/volume1/photo/wechat',  layout:'date', label:'微信' },
+    'album-dl':     { root:'/volume1/photo/2026',   layout:'date', label:'下载' },
+    'folder-dl':    { root:'/volume1/documents',    layout:'date', label:'/Download' },
+    'folder-doc':   { root:'/volume1/documents',    layout:'flat', label:'/Documents' },
+    'folder-wx':    { root:'/volume1/photo/wechat',  layout:'date', label:'/Pictures/WeChat' },
+    'folder-music': { root:'/volume1/media',        layout:'flat', label:'/Music' },
+    'default':      { root:'/volume1/phone-backup', layout:'date', label:'全局默认落点' }
+  };
+
+  var rmCtx = { src:'default', ret:'profile' };
+  var rmCur = '/volume1';
+
+  function rmNode(p){
+    if (p === '/volume1') return NAS;
+    var parts = p.replace('/volume1', '').split('/').filter(Boolean);
+    var n = NAS;
+    for (var i = 0; i < parts.length; i++){
+      var hit = (n.children || []).filter(function(x){ return x.name === parts[i]; })[0];
+      if (!hit) return null;
+      n = hit;
+    }
+    return n;
+  }
+  function rmParent(){
+    var s = rmCur.split('/').filter(Boolean);
+    s.pop();
+    return s.length ? '/' + s.join('/') : '/volume1';
+  }
+  function rmMkSet(on){
+    document.getElementById('rmMkBox').style.display = on ? '' : 'none';
+  }
+  function rmPreviewPath(){
+    var t = TARGETS[rmCtx.src] || TARGETS['default'];
+    if (t.layout === 'date')   return rmCur + '/{yyyy}/{MM}';
+    if (t.layout === 'album')  return rmCur + '/{相册名}';
+    if (t.layout === 'custom') return rmCur + '/{yyyy}-{MM}-{dd}';
+    return rmCur;
+  }
+  function rmEnter(from, src){
+    rmCtx = { src: src || 'default', ret: from || 'profile' };
+    var t = TARGETS[rmCtx.src] || TARGETS['default'];
+    rmCur = rmNode(t.root) ? t.root : '/volume1';
+    document.getElementById('rmSub').textContent = t.label + ' 的落点';
+    rmMkSet(false);
+    rmRender();
+  }
+  function rmRender(){
+    var node = rmNode(rmCur);
+    if (!node) { rmCur = '/volume1'; node = NAS; }
+
+    var segs = rmCur.split('/').filter(Boolean), acc = '', cr = '';
+    segs.forEach(function(s, i){
+      acc += '/' + s;
+      var p = acc;
+      if (i) cr += '<i>/</i>';
+      cr += '<span class="' + (i === segs.length - 1 ? 'cur' : '') + '" onclick="rmJump(\'' + p + '\')">' + s + '</span>';
+    });
+    document.getElementById('rmCrumbs').innerHTML = cr;
+
+    var list = '';
+    if (rmCur !== '/volume1'){
+      list += '<div class="row tap" onclick="rmJump(rmParent())">'
+        + '<div class="thumb g">..</div>'
+        + '<div class="main"><div class="n">返回上级</div><div class="m">' + rmParent() + '</div></div></div>';
+    }
+    (node.children || []).forEach(function(c){
+      var p = rmCur + '/' + c.name;
+      if (!c.writable){
+        list += '<div class="row off" onclick="toast(\'该目录只读，不能作为落点\')">'
+          + '<div class="thumb g">' + FOLDER_ICON_G + '</div>'
+          + '<div class="main"><div class="n">' + c.name + '</div>'
+          + '<div class="m" style="color:var(--danger)">只读 · 无写入权限</div></div></div>';
+        return;
+      }
+      var sub = (c.children || []).length;
+      list += '<div class="row tap" onclick="rmJump(\'' + p + '\')">'
+        + '<div class="thumb">' + FOLDER_ICON + '</div>'
+        + '<div class="main"><div class="n">' + c.name + '</div><div class="m">'
+        + (sub ? sub + ' 个子目录 · ' : '空目录 · ') + '修改于 ' + c.mtime + '</div></div>'
+        + '<svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>'
+        + '</div>';
+    });
+    document.getElementById('rmList').innerHTML = list;
+
+    document.getElementById('rmSel').textContent = rmCur;
+    document.getElementById('rmPreview').innerHTML =
+      '解析预览：<span style="font-family:var(--mono);color:var(--text)">'
+      + rmPreviewPath() + '/IMG_2049.HEIC</span><br>'
+      + '目标卷可写 · 剩余 3.4 TB · 子目录规则「'
+      + LAYOUT_NAME[(TARGETS[rmCtx.src] || TARGETS['default']).layout] + '」';
+
+    var lay = (TARGETS[rmCtx.src] || TARGETS['default']).layout;
+    document.querySelectorAll('#rmLayout .chip').forEach(function(c){
+      c.classList.toggle('on', c.dataset.l === lay);
+    });
+  }
+
+  window.rmJump = function(p){ rmCur = p; rmMkSet(false); rmRender(); };
+  window.rmLayout = function(el){
+    var t = TARGETS[rmCtx.src];
+    if (t) t.layout = el.dataset.l;
+    rmRender();
+  };
+  window.rmMkToggle = function(){
+    var box = document.getElementById('rmMkBox');
+    var on = box.style.display === 'none';
+    rmMkSet(on);
+    if (on) document.getElementById('rmMkName').focus();
+  };
+  window.rmMkOk = function(){
+    var inp = document.getElementById('rmMkName');
+    var name = (inp.value || '').replace(/[\/\\]/g, '').trim();
+    if (!name) { toast('请先输入文件夹名称'); return; }
+    var node = rmNode(rmCur);
+    if (!node.children) node.children = [];
+    var dup = node.children.filter(function(c){ return c.name === name; }).length;
+    if (dup) { toast('同名文件夹已存在'); return; }
+    node.children.push({ name:name, writable:true, mtime:'刚刚', children:[] });
+    inp.value = '';
+    rmMkSet(false);
+    rmRender();
+    toast('已创建 ' + rmCur + '/' + name);
+  };
+  window.rmConfirm = function(){
+    var t = TARGETS[rmCtx.src];
+    if (!t) { back(); return; }
+    t.root = rmCur;
+    var el = document.getElementById('tgt-' + rmCtx.src);
+    if (el){
+      var p = el.querySelector('.p') || (el.classList.contains('n') ? el : null);
+      if (p) p.textContent = rmCur;
+      var b = el.querySelector('.badge');
+      if (b) b.textContent = LAYOUT_NAME[t.layout];
+    }
+    toast('落点已更新：' + rmCur + ' · ' + LAYOUT_NAME[t.layout]);
+    back();
+  };
+
+
+  var CHUNKS = 650, CELLS = 200, PER = CHUNKS / CELLS;
+  var cells = [];
+  (function build(){
+    var g = document.getElementById('chunkGrid'), html = '';
+    for (var i = 0; i < CELLS; i++) { cells.push(''); html += '<i></i>'; }
+    g.innerHTML = html;
+    cells = Array.prototype.slice.call(g.children);
+  })();
+
+  var S = {
+    bytes: 1.42e9, total: 2.6e9,
+    items: 42, itemsTotal: 54,
+    done: 12480, pend: 32, skip: 316,
+    chunks: 350,
+    t: 0
+  };
+  var RING = 2 * Math.PI * 38;
+
+  function paintChunks(){
+    var done = S.chunks / PER;
+    var active = 8;
+    for (var i = 0; i < CELLS; i++) {
+      var c = 'd';
+      if (i >= done + active) c = '';
+      else if (i >= done) c = 'a';
+      cells[i].className = c;
+    }
+  }
+
+  function fmtBytes(v){
+    if (v >= 1e9) return (v / 1e9).toFixed(1) + ' GB';
+    return Math.round(v / 1e6) + ' MB';
+  }
+
+  function tick(){
+    S.t += 1;
+    var speed = 18.4 + Math.sin(S.t / 3.2) * 3.1;
+
+    if (S.chunks < CHUNKS) {
+      S.chunks = Math.min(CHUNKS, S.chunks + 1 + (S.t % 3));
+      S.bytes = S.total * (S.chunks / CHUNKS);
+
+      if (S.chunks % 5 === 0 && S.items < S.itemsTotal) {
+        S.items += 1;
+        S.done += 1;
+        if (S.pend > 0) S.pend -= 1;
+      }
+    }
+
+    var pct = Math.round(S.chunks / CHUNKS * 100);
+    var overall = S.chunks / CHUNKS;
+
+    var ring = document.getElementById('ring');
+    if (ring) ring.setAttribute('stroke-dasharray', (RING * overall).toFixed(1) + ' ' + RING.toFixed(1));
+    set('ringTxt', pct + '%');
+    set('mDone', S.done.toLocaleString('en-US'));
+    set('mPend', String(S.pend));
+    set('mSkip', String(S.skip));
+    set('rowPct', pct + '%');
+    set('dPct', pct + '%');
+
+    var left = Math.max(0, Math.round((S.total - S.bytes) / 1e6 / 18.4));
+    set('heroMeta', S.items + ' / ' + S.itemsTotal + ' 项 · ' + fmtBytes(S.bytes) + ' / ' + fmtBytes(S.total)
+      + '<br>' + speed.toFixed(1) + ' MB/s · 剩余约 ' + Math.floor(left / 60) + ' 分 ' + (left % 60) + ' 秒');
+    set('heroTitle', S.chunks >= CHUNKS ? '相册备份已完成' : '正在备份相册');
+
+    set('q1meta', fmtBytes(S.bytes) + ' / ' + fmtBytes(S.total) + ' · ' + speed.toFixed(1) + ' MB/s');
+    set('q1chunk', '分片 ' + S.chunks + ' / ' + CHUNKS + ' · 断点已记录');
+    set('q1eta', '剩余 ' + Math.floor(left / 60) + ' 分 ' + String(left % 60).padStart(2, '0') + ' 秒');
+    set('qTotal', fmtBytes(S.bytes));
+    var b1 = document.getElementById('q1bar'); if (b1) b1.style.width = (overall * 100).toFixed(1) + '%';
+    var d1 = document.getElementById('dBar'); if (d1) d1.style.width = (overall * 100).toFixed(1) + '%';
+    set('dMeta', fmtBytes(S.bytes) + ' / ' + fmtBytes(S.total) + ' · ' + speed.toFixed(1) + ' MB/s');
+    set('dNote', '断点已记录：' + S.chunks + ' / ' + CHUNKS + ' 片。中断后恢复只补 '
+      + (CHUNKS - S.chunks) + ' 片，不重传已落盘部分。');
+    set('conn-line', 'HeRui-NAS · 内网 ' + (12 + (S.t % 3)) + 'ms');
+
+    paintChunks();
+  }
+
+  function set(id, html){
+    var el = document.getElementById(id);
+    if (el) el.innerHTML = html;
+  }
+
+  tick();
+  setInterval(tick, 900);
+})();
+</script>
+</body>
+</html>

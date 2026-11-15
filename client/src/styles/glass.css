@@ -1,0 +1,978 @@
+/**
+ * 组件样式 —— 与 docs/prototype.html 同源。
+ *
+ * 这里只放「多页面复用」的类。页面特有的布局写在各自 .vue 的 scoped 里，
+ * 避免这个文件膨胀成一个改不动的巨石。
+ */
+
+/* ─────────── 布局骨架 ─────────── */
+
+.page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  /* 页内色斑：玻璃之所以看得出通透，靠的就是它们 */
+  background:
+    radial-gradient(430px 310px at 106% -6%, rgba(95, 205, 187, 0.4), rgba(95, 205, 187, 0) 64%),
+    radial-gradient(400px 350px at -14% 102%, rgba(133, 183, 235, 0.34), rgba(133, 183, 235, 0) 62%),
+    radial-gradient(320px 280px at 92% 86%, rgba(239, 159, 39, 0.14), rgba(239, 159, 39, 0) 62%);
+}
+
+.body {
+  flex: 1;
+  padding: 0 16px 12px;
+}
+
+/* 平板 / 横屏 / 桌面浏览器：内容收窄居中。
+   手机竖屏宽度 < 640px 不触发，现有布局零变化；
+   只在「被拉宽的容器」里收窄，避免 560px 的卡片横拉成一条。 */
+@media (min-width: 640px) {
+  .page {
+    max-width: var(--content-max);
+    margin: 0 auto;
+  }
+}
+
+/* ─────────── 玻璃面 ─────────── */
+
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--glass-brd);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--sh-1);
+}
+
+.card {
+  background: var(--glass);
+  border: 1px solid var(--glass-brd);
+  border-radius: var(--r-xl);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--sh-1);
+  position: relative;
+}
+
+.pad {
+  padding: 16px;
+}
+
+.sect {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 500;
+  margin: 18px 2px 10px;
+}
+
+.sect .more {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--primary);
+}
+
+/* ─────────── 列表 ─────────── */
+
+.rows {
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  background: var(--glass);
+  border: 1px solid var(--glass-brd);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--sh-1);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.row.tap:active {
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.row.off {
+  opacity: 0.5;
+}
+
+.row .main {
+  flex: 1;
+  min-width: 0;
+}
+
+.row .n {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .m {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .tag {
+  font-size: 12px;
+  flex: none;
+}
+
+.thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--r-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  flex: none;
+  background: rgba(14, 156, 138, 0.15);
+  color: var(--primary-dark);
+}
+
+.thumb.b {
+  background: rgba(55, 138, 221, 0.15);
+  color: #185fa5;
+}
+
+.thumb.r {
+  background: rgba(226, 75, 74, 0.14);
+  color: #a32d2d;
+}
+
+.thumb.g {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--muted);
+}
+
+/* ─────────── 胶囊：点元素统一 999px ─────────── */
+
+.chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  font-size: 12px;
+  padding: 9px 15px;
+  border-radius: var(--r-pill);
+  background: var(--glass-2);
+  border: 1px solid var(--glass-brd-2);
+  color: var(--sub);
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+  box-shadow: var(--sh-in);
+  transition: all 0.18s;
+}
+
+.chip:active {
+  transform: scale(0.95);
+}
+
+/* 选中态一律实心主色胶囊，不再靠颜色深浅区分 */
+.chip.on {
+  background: var(--primary);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+  font-weight: 500;
+  box-shadow: 0 8px 18px -8px rgba(14, 156, 138, 1);
+}
+
+.seg {
+  display: flex;
+  gap: 4px;
+  background: var(--glass-2);
+  border: 1px solid var(--glass-brd-2);
+  border-radius: var(--r-pill);
+  padding: 4px;
+  margin-bottom: 14px;
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+  box-shadow: var(--sh-in);
+}
+
+.seg .item {
+  flex: 1;
+  text-align: center;
+  padding: 9px 0;
+  font-size: 12px;
+  color: var(--sub);
+  border-radius: var(--r-pill);
+  transition: all 0.2s;
+}
+
+.seg .item.on {
+  background: #fff;
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: 0 3px 10px -3px rgba(16, 24, 40, 0.22);
+}
+
+.btn {
+  background: var(--primary);
+  border-radius: var(--r-pill);
+  padding: 15px 0;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 500;
+  color: #fff;
+  box-shadow: 0 14px 26px -14px rgba(14, 156, 138, 1), var(--sh-in);
+  transition: transform 0.14s, filter 0.14s;
+}
+
+.btn:active {
+  transform: scale(0.975);
+  filter: brightness(1.07);
+}
+
+.btn[disabled],
+.btn.disabled {
+  background: rgba(148, 163, 184, 0.4);
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.btn.ghost {
+  background: var(--glass);
+  border: 1px solid var(--glass-brd);
+  color: var(--sub);
+  font-weight: 400;
+  font-size: 14px;
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+  box-shadow: var(--sh-in);
+}
+
+.btn.sm {
+  padding: 10px 0;
+  font-size: 13px;
+}
+
+.btnrow {
+  display: flex;
+  gap: 10px;
+}
+
+/* 同一行里的按钮等分撑满。
+   `.btn` 的水平 padding 是 0，宽度完全由文字撑开——不设 flex:1 的话
+   「仅测试连接」和「保存并进入」会各自缩成 72px / 75px 的小药丸挤在左边，
+   宽度还不一致，看起来像坏了。 */
+.btnrow > .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.badge {
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: rgba(14, 156, 138, 0.16);
+  color: var(--primary-dark);
+  flex: none;
+}
+
+.badge.b {
+  background: rgba(55, 138, 221, 0.16);
+  color: #185fa5;
+}
+
+.badge.w {
+  background: rgba(239, 159, 39, 0.2);
+  color: #7c4808;
+}
+
+.badge.g {
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--sub);
+}
+
+.badge.r {
+  background: rgba(226, 75, 74, 0.16);
+  color: #a32d2d;
+}
+
+/* ─────────── 表单控件 ─────────── */
+
+.sw {
+  width: 48px;
+  height: 28px;
+  border-radius: var(--r-pill);
+  background: var(--primary);
+  padding: 3px;
+  flex: none;
+  transition: background 0.2s;
+  box-shadow: 0 6px 14px -8px rgba(14, 156, 138, 1), var(--sh-in);
+}
+
+.sw .knob {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  margin-left: 20px;
+  transition: margin 0.24s cubic-bezier(0.4, 1.35, 0.55, 1);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.28);
+}
+
+.sw.off {
+  background: rgba(148, 163, 184, 0.34);
+  box-shadow: var(--sh-in);
+}
+
+.sw.off .knob {
+  margin-left: 0;
+}
+
+.chk {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  border: 1.5px solid rgba(148, 163, 184, 0.55);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.18s;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.chk.on {
+  background: var(--primary);
+  border-color: var(--primary);
+  box-shadow: 0 5px 12px -6px rgba(14, 156, 138, 1);
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.field:last-child {
+  border-bottom: 0;
+}
+
+.field .label {
+  font-size: 14px;
+  width: 84px;
+  flex: none;
+  color: var(--sub);
+}
+
+.field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 14px;
+  color: var(--text);
+  font-family: var(--font);
+}
+
+/* ─────────── 进度与分片网格 ─────────── */
+
+.prog {
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--track);
+  overflow: hidden;
+}
+
+.prog .bar {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--info);
+  transition: width 0.6s linear;
+  box-shadow: 0 0 10px -1px rgba(55, 138, 221, 0.6);
+}
+
+.prog.ok .bar {
+  background: var(--primary);
+  box-shadow: 0 0 10px -1px rgba(14, 156, 138, 0.6);
+}
+
+/* 分片网格：把「断点续传」从技术描述变成一眼能懂的东西 */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(20, 1fr);
+  gap: 3px;
+}
+
+.grid .cell {
+  display: block;
+  height: 11px;
+  border-radius: 4px;
+  background: var(--track);
+  transition: background 0.35s;
+}
+
+.grid .cell.d {
+  background: var(--primary);
+  box-shadow: 0 0 8px -2px rgba(14, 156, 138, 0.85);
+}
+
+.grid .cell.a {
+  background: #85b7eb;
+  box-shadow: 0 0 8px -2px rgba(55, 138, 221, 0.85);
+}
+
+.legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--sub);
+  margin-top: 12px;
+}
+
+.legend .item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: block;
+}
+
+/* ─────────── 通用 ─────────── */
+
+/* 文案里的强调。模板不是 Markdown，`**x**` 只会显示成字面星号，
+   所以强调一律用它包一层 */
+.hl {
+  font-weight: 600;
+}
+
+/* ─────────── 列表行通用排版 ───────────
+   `grow` / `ttl` / `sub` / `more` 是下面那批语义色类的**同一个毛病**：
+   十几个页面各写各的引用，却从来没有一处定义。后果不是白屏，是
+   「离作者写的规格差一档」且**不报任何错** ——
+     · `.grow` 的 `flex: 1` 落空，行的左右分布只剩父级 `space-between` 在兜，
+       看起来「还行」，但主列拿不到宽度余量，长文件名一旦换行就挤成一团；
+     · `.ttl` / `.sub` 悄悄继承父级字号，「该小的那行」不小，主次分不开。
+   这类静默降级最容易被当成「设计就是这样」，所以收到全局定义一次。
+   注意 `<text>` 在 H5 是 inline 的 `<span>`，要成行的两个必须 `display: block`。 */
+.grow {
+  flex: 1;
+  /* 少了它，nowrap 的长名字会把 flex 行撑破而不是省略 */
+  min-width: 0;
+}
+
+.ttl {
+  display: block;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.more {
+  flex: none;
+  font-size: 12px;
+  color: var(--primary);
+}
+
+/* ─────────── 语义色工具类 ───────────
+   这几个类在多页里反复用（青绿 = 强调数值、红 = 危险、绿 = 已落盘/省下），
+   原来每页在 scoped 里各写一份，漏写的页面（如重复页的「可省出」）
+   就变成了没有着色的幽灵类。收到全局，值统一，scoped 里再覆盖也不冲突。 */
+.accent {
+  color: var(--primary);
+}
+.danger {
+  color: var(--danger);
+}
+.ok {
+  color: var(--primary-dark);
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+/* ─────────── 指标块 ─────────── */
+
+.metrics {
+  display: flex;
+  gap: 10px;
+}
+
+.metric {
+  flex: 1;
+  background: var(--glass);
+  border: 1px solid var(--glass-brd);
+  border-radius: var(--r-lg);
+  padding: 12px;
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--sh-1);
+}
+
+.metric .l {
+  /* <text> 在 H5 是 inline 的 span，不声明 block 就会和数值挤成一行 */
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.metric .v {
+  display: block;
+  font-size: 20px;
+  font-weight: 500;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ─────────── 提示条 ─────────── */
+
+.banner {
+  border-radius: var(--r-lg);
+  padding: 14px;
+  font-size: 13px;
+  line-height: 1.7;
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  border: 1px solid transparent;
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+  box-shadow: var(--sh-in);
+}
+
+.banner .t {
+  font-weight: 500;
+}
+
+.banner .d {
+  font-size: 12px;
+  opacity: 0.88;
+  margin-top: 3px;
+  line-height: 1.65;
+}
+
+.banner.ok {
+  background: rgba(14, 156, 138, 0.15);
+  border-color: rgba(14, 156, 138, 0.24);
+  color: var(--primary-dark);
+}
+
+/* 中性提示：说明「这一步在做什么」，不表示成功也不表示失败。
+   用主色极淡的一层，和 ok 的绿、warn 的橙、err 的红都能区分开。 */
+.banner.info {
+  background: rgba(31, 111, 235, 0.09);
+  border-color: rgba(31, 111, 235, 0.16);
+  color: var(--text);
+}
+
+.banner.info .ico {
+  color: #1f6feb;
+}
+
+.banner.warn {
+  background: rgba(239, 159, 39, 0.17);
+  border-color: rgba(239, 159, 39, 0.28);
+  color: #7c4808;
+}
+
+.banner.err {
+  background: rgba(226, 75, 74, 0.13);
+  border-color: rgba(226, 75, 74, 0.24);
+  color: #a32d2d;
+}
+
+.note {
+  background: var(--glass-2);
+  border: 1px solid var(--glass-brd-2);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--sub);
+  line-height: 1.7;
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+  box-shadow: var(--sh-in);
+}
+
+/* `.note` 的「需要注意」变体。色值与 `.banner.warn` 取同一组，
+   否则同一屏里两条提示条会呈现两种橙，看起来像两种不同的严重程度。 */
+.note.warn {
+  background: rgba(239, 159, 39, 0.13);
+  border-color: rgba(239, 159, 39, 0.26);
+  color: #7c4808;
+}
+
+/* ─────────── 键值对 ─────────── */
+
+.kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--sub);
+  padding: 11px 0;
+  border-bottom: 1px solid var(--hair);
+}
+
+.kv:last-child {
+  border-bottom: 0;
+}
+
+.kv .v {
+  color: var(--text);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kv .v.mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+/* ─────────── 页头 ─────────── */
+
+.hdr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  /* 让开系统状态栏。
+     pages.json 里全是 navigationStyle: custom，App 端 WebView 在自定义导航模式下
+     是全屏的（覆盖状态栏区域），页头不自己留白的话标题会和时钟 / 信号图标挤在同一行。
+     --status-bar-height 由 uni-app 运行时注入：App 端是真实高度、H5 端是 0，
+     所以浏览器预览时这一行不产生任何偏移。 */
+  padding: calc(6px + var(--status-bar-height, 0px)) 2px 10px;
+}
+
+.hdr .ttl {
+  font-size: 17px;
+  font-weight: 500;
+  flex: 1;
+  min-width: 0;
+}
+
+.hdr .ttl .sub {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+.iconbtn {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-pill);
+  background: var(--glass);
+  border: 1px solid var(--glass-brd);
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+  box-shadow: var(--sh-in);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: 15px;
+  color: var(--sub);
+  transition: transform 0.15s, background 0.15s;
+}
+
+.iconbtn:active {
+  background: var(--glass-hi);
+  transform: scale(0.93);
+}
+
+/* ─────────── 底部胶囊标签栏 ─────────── */
+
+.tabbar {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 8px 10px;
+  margin: 6px 16px 16px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.6);
+  border: 1px solid var(--glass-brd);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: 0 16px 34px -18px rgba(16, 24, 40, 0.42), var(--sh-in);
+  position: sticky;
+  /* 让开 Home 指示条 / 手势条。--safe-b 在 H5 里是 0，所以浏览器预览与原先一模一样 */
+  bottom: calc(var(--tabbar-gap) + var(--safe-b));
+  z-index: 20;
+}
+
+.tabbar .tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 7px 0;
+  border-radius: var(--r-pill);
+  color: var(--muted);
+  transition: all 0.2s;
+}
+
+.tabbar .tab.on {
+  color: var(--primary);
+  background: rgba(14, 156, 138, 0.13);
+}
+
+.tabbar .tab:active {
+  transform: scale(0.93);
+}
+
+/* ─────────── 落点胶囊 ─────────── */
+
+.tgt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+  padding: 9px 13px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.52);
+  border: 1px solid var(--glass-brd-2);
+  font-size: 12px;
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+  box-shadow: var(--sh-in);
+  transition: background 0.15s;
+}
+
+.tgt:active {
+  background: var(--glass-hi);
+}
+
+.tgt .p {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ─────────── 面包屑 ─────────── */
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 8px 10px;
+  background: var(--glass);
+  border: 1px solid var(--glass-brd);
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  font-family: var(--mono);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--sh-in);
+}
+
+.crumbs .seg-item {
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  color: var(--sub);
+}
+
+.crumbs .seg-item.cur {
+  color: var(--primary-dark);
+  background: rgba(14, 156, 138, 0.14);
+  font-weight: 500;
+}
+
+.crumbs .slash {
+  color: #c2cad6;
+  padding: 0 1px;
+}
+
+/* ─────────── 空状态 ─────────── */
+
+.empty {
+  text-align: center;
+  padding: 46px 24px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.9;
+}
+
+.empty .big {
+  font-size: 15px;
+  color: var(--sub);
+  margin-bottom: 6px;
+}
+
+/* ─────────── 悬浮底部操作区 ─────────── */
+
+.foot {
+  position: sticky;
+  bottom: 0;
+  /* 自带左右内边距：它是 .page 的直接子元素（不在 .body 里），
+     所以要自己留出与正文一致的 16px 边距。
+     放在 .body 外面是刻意的：.page 是 flex column、.body 是 flex:1，
+     这样内容不满一屏时操作区也会被顶到底部；留在 .body 里的话
+     sticky 只在「内容超过一屏」时才吸附，不满屏时按钮会卡在页面中间。 */
+  padding: 14px 16px calc(16px + var(--safe-b));
+  background: linear-gradient(180deg, rgba(241, 245, 250, 0), rgba(240, 245, 250, 0.86) 32%, rgba(239, 244, 250, 0.98));
+  -webkit-backdrop-filter: var(--blur-s);
+  backdrop-filter: var(--blur-s);
+}
+
+/* ─────────── 骨架屏 ───────────
+   列表/统计这类「要等网络」的区块，在数据回来前用一组微光占位块代替
+   「正在读取…」纯文字。微光是循环的亮度起伏，暗示「正在加载」而不是「空白」。 */
+
+.skel {
+  position: relative;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: var(--r-md);
+}
+
+.skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: skel-shimmer 1.4s var(--ease-std) infinite;
+}
+
+@keyframes skel-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* 骨架行：标题条 + 说明条 + 右侧小块的常见组合 */
+.skel-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.skel-row .skel.t {
+  width: 46%;
+  height: 14px;
+}
+
+.skel-row .skel.m {
+  flex: 1;
+  height: 11px;
+}
+
+.skel-row .skel.r {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-pill);
+}
+
+/* ─────────── 深色模式：硬编码表面的覆盖 ───────────
+   tokens.css 里已经覆盖了所有 var() 令牌；这里只剩几处写死 rgba 白 /
+   浅灰渐变的表面，深色底上必须单独换掉，否则 tabbar / 底部操作区
+   会变成一片刺眼的白。 */
+@media (prefers-color-scheme: dark) {
+  .tabbar {
+    background: rgba(23, 32, 43, 0.72);
+  }
+
+  .foot {
+    background: linear-gradient(180deg, rgba(14, 22, 32, 0), rgba(14, 22, 32, 0.86) 32%, rgba(14, 22, 32, 0.98));
+  }
+
+  .tgt {
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .seg .item.on {
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--text);
+  }
+
+  .chk {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(148, 163, 184, 0.5);
+  }
+
+  .row.tap:active {
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .skel {
+    background: rgba(148, 163, 184, 0.16);
+  }
+
+  .skel::after {
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.1), transparent);
+  }
+
+  /* 这些「深色文字」是为浅底选的（深红/深蓝/深棕），深色底上要换浅色，
+     否则整行字沉进深底看不见。 */
+  .banner.warn {
+    color: #eec080;
+  }
+
+  .banner.err {
+    color: #f2a4a3;
+  }
+
+  .banner.info .ico {
+    color: #7ab3f0;
+  }
+
+  .thumb.b {
+    color: #8db9f2;
+  }
+
+  .thumb.r {
+    color: #f2a4a3;
+  }
+
+  .badge.b {
+    color: #8db9f2;
+  }
+
+  .badge.w {
+    color: #eec080;
+  }
+
+  .badge.r {
+    color: #f2a4a3;
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/album/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/content/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/gallery/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/files/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/queue/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/me/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/connect/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/target/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/detail/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/stats/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/browse/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/devices/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/members/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/dirs/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/family-config/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/security/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/contacts/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/duplicates/index",
+      "style": { "navigationStyle": "custom" }
+    }
+  ],
+  "globalStyle": {
+    "navigationStyle": "custom",
+    "backgroundColor": "#F1F5FA",
+    "backgroundColorTop": "#E7F0F8",
+    "backgroundColorBottom": "#EAF1F8",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "NAS 同步"
+  }
+}

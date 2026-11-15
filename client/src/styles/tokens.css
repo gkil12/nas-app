@@ -1,0 +1,242 @@
+/**
+ * 设计令牌 —— 与 docs/prototype.html 同源，改这里要同步改原型。
+ *
+ * 用纯 CSS 自定义属性而不是 SCSS 变量，是为了省掉 sass 依赖：
+ * 这台机器上 npm 有既有毛病（safe-delete 守卫 + esbuild postinstall 失败），
+ * 每少一个依赖就少一类构建期风险。自定义属性在 H5 与 App 的 WebView 里都支持。
+ */
+
+:root {
+  /* —— 品牌色 —— */
+  --primary: #0e9c8a;
+  --primary-dark: #0b7a6c;
+  --primary-soft: #e4f6f1;
+  --primary-line: #5fcdbb;
+
+  /* —— 语义色：状态语义贯穿全局，见下方注释 —— */
+  --info: #378add;
+  --info-soft: #e6f1fb;
+  --warn: #ef9f27;
+  --warn-soft: #faeeda;
+  --danger: #e24b4a;
+  --danger-soft: #fcebeb;
+  --danger-line: #f3c7c7;
+
+  --muted: #6b7889;
+  --sub: #55637a;
+  --text: #121a23;
+
+  /* —— 磨玻璃层 ——
+     玻璃要有「可被模糊的内容」才显得出来。所以卡片是半透明白 + 背景色斑，
+     真正让它立起来的是描边与上缘高光，不是模糊本身。 */
+  --glass: rgba(255, 255, 255, 0.58);
+  --glass-2: rgba(255, 255, 255, 0.42);
+  --glass-hi: rgba(255, 255, 255, 0.78);
+  --glass-brd: rgba(255, 255, 255, 0.8);
+  --glass-brd-2: rgba(255, 255, 255, 0.58);
+  --hair: rgba(16, 24, 40, 0.065);
+  --blur: saturate(185%) blur(20px);
+  --blur-s: saturate(175%) blur(13px);
+  --sh-in: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --sh-1: 0 1px 2px rgba(16, 24, 40, 0.03), 0 8px 22px -12px rgba(16, 24, 40, 0.16), var(--sh-in);
+  --sh-2: 0 16px 38px -20px rgba(16, 24, 40, 0.3), var(--sh-in);
+
+  --bg: #f1f5fa;
+  --card: var(--glass);
+  --line: var(--glass-brd);
+  --track: rgba(148, 163, 184, 0.26);
+
+  /* —— 形状 ——
+     分界线：点元素（按钮/标签/开关/胶囊）一律 999px；面元素（卡片/列表组）24px。
+     容器全都做成胶囊会让页面失去「面」的稳定感，卡片反而会飘。 */
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 24px;
+  --r-pill: 999px;
+
+  --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* —— 字号刻度 ——
+     全站字号原来散落着 9~22px 的硬编码。统一收敛到这套刻度：
+     数据大数字用 fs-xxl，正文 fs-md，辅助 fs-sm，最细的注脚 fs-xs。
+     页面特有字号仍可在 scoped 里覆盖，但默认都从这取。 */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 17px;
+  --fs-xxl: 20px;
+  --fs-display: 22px;
+
+  /* —— 间距刻度 ——
+     与「胶囊 999px / 面 24px」的形状规则配套。间距只取 4 的倍数，
+     避免出现 13px / 17px 这种对不齐的魔法数。 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+
+  /* —— 动效时长与缓动 ——
+     原来全仓只有一条缓动曲线，时长散着 0.14~0.6s 的魔法数。
+     统一成三档时长 + 三条缓动，交互节奏才会一致。 */
+  --dur-1: 0.14s; /* 按压 / 悬停 */
+  --dur-2: 0.2s;  /* 开关 / 选中态 */
+  --dur-3: 0.35s; /* 分片 / 进度推进 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.4, 1.35, 0.55, 1);
+  --ease-std: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* —— 图表分类色 ——
+     类型分布 / 堆叠条 / 设备排行共用同一套色。原来 stats 页硬编码一套，
+     与令牌体系脱节；收到这里后服务端 TYPE_ORDER 的「图片/视频/音频/
+     文档/压缩包/其他」六类各有一个语义色，改主题时跟着一起走。 */
+  --c-photo: #0e9c8a;
+  --c-video: #378add;
+  --c-audio: #8b5cf6;
+  --c-doc: #ef9f27;
+  --c-archive: #e24b4a;
+  --c-other: #6b7889;
+
+  /* —— 内容宽度 ——
+     手机竖屏不受影响；平板 / 横屏 / 桌面浏览器里把内容收窄居中，
+     否则 560px 宽的卡片会被横拉成一条。 */
+  --content-max: 560px;
+
+  /* —— 页面底色（整页渐变）—— 收到一个变量里，深色模式才好整体换掉 */
+  --page-bg: linear-gradient(165deg, #e7f0f8 0%, #e9eff7 38%, #f2ecf5 72%, #eaf1f8 100%);
+
+  /* —— 安全区 ——
+     全面屏的 Home 指示条 / 手势条会盖住贴底元素，而 pages.json 全是自定义导航、
+     index.html 已开 viewport-fit=cover，所以底部必须自己让开。
+     env() 在不支持的环境（H5 浏览器、旧 WebView）回退到 0px ——
+     也就是说这些变量在预览里全是 0，加上去不会改变任何现有布局。 */
+  --safe-b: env(safe-area-inset-bottom, 0px);
+
+  /* —— 底部悬浮件的几何 ——
+     TabBar 的真实高度（含内边距）与它距屏幕底的距离。
+     需要让开 TabBar 的页面一律用 --tabbar-space 算，不要再手写 75px：
+     那个数字是「67 + 8」心算出来的，改一次 TabBar 就会漏改每一页。 */
+  --tabbar-h: 67px;
+  --tabbar-gap: 8px;
+  --tabbar-space: calc(var(--tabbar-h) + var(--tabbar-gap) + var(--safe-b));
+
+  /* —— 状态色语义 ——
+     青绿 = 已完成 / 已落盘
+     蓝   = 传输中
+     橙   = 待备份
+     灰   = 已跳过 / 待续传
+     红   = 失败，需人工介入 */
+  --st-done: var(--primary);
+  --st-running: var(--info);
+  --st-pending: var(--warn);
+  --st-idle: var(--muted);
+  --st-failed: var(--danger);
+}
+
+/* H5 与 App 的页面根节点。uni-app 里 `page` 就是页面本体 */
+page {
+  background: var(--page-bg);
+  background-attachment: fixed;
+  font-family: var(--font);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/**
+ * 降级开关：跟随系统「减少透明度」偏好。
+ * Android 中低端机上大面积 backdrop-filter 是实打实的滚动开销，
+ * 这个兜底比事后优化有用得多。
+ */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass: #ffffff;
+    --glass-2: #f7fafd;
+    --glass-hi: #ffffff;
+    --glass-brd: rgba(16, 24, 40, 0.08);
+    --blur: none;
+    --blur-s: none;
+  }
+}
+
+/**
+ * 视觉降级：两个类作用在同一组变量上，语义不同。
+ *
+ *   .perf-low     长列表滚动中临时挂上，停稳 120ms 后摘掉。
+ *                 大面积 backdrop-filter 是每帧的合成开销，滚动时最吃不住。
+ *   .perf-simple  常驻简化：用户手选，或低端设备（RAM < 4 GB / Android < 10）自动开启。
+ *
+ * 两者都由 `platform/perf.ts` 挂在 `document.body` 上 —— 自定义属性会继承，
+ * 所以挂在 body 就等于对所有页面生效，不必在 13 个页面里各写一次 :class
+ * （那种写法一定会漏掉几页，而漏掉的那页只会在用户手机上表现为「就这页还是糊的」）。
+ *
+ * 只覆盖 --blur / --glass 这几个变量，**不动任何尺寸与间距** ——
+ * 降级不该让布局发生位移，否则「开关外观」会变成一次页面跳动。
+ */
+.perf-low,
+.perf-simple {
+  --blur: none;
+  --blur-s: none;
+  --glass: rgba(255, 255, 255, 0.94);
+  --glass-2: rgba(255, 255, 255, 0.9);
+}
+
+/**
+ * 深色模式。
+ *
+ * 只跟系统 `prefers-color-scheme`，不做 App 内手选开关——家庭自用场景里
+ * 「跟着系统走」是唯一不会让家人困惑的默认。整套令牌体系都引用 var()，
+ * 所以深色只是一次变量覆盖；个别在 glass.css 里硬编码 rgba 白的表面
+ * （tabbar / foot / tgt / seg 选中态）在那里另起一段覆盖。
+ *
+ * 两个命名上的坑，覆盖时不能想当然：
+ *   ① `--primary-dark` 全仓都当**文字色**用（「深一点的青绿」是相对浅底说的），
+ *      深色底上它必须变浅，否则青绿文字沉进深底看不见。
+ *   ② `--glass` 系列是「半透明白」，深色底上要换成「半透明深蓝灰」，
+ *      否则玻璃面变成一片刺眼的白。
+ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6edf5;
+    --sub: #a9b6c6;
+    --muted: #8491a3;
+
+    --primary: #1eb8a3;
+    --primary-dark: #7fe0cf; /* 深色底上的「青绿文字」，必须变浅 */
+    --primary-soft: rgba(30, 184, 163, 0.16);
+    --primary-line: #2f7a6e;
+
+    --info-soft: rgba(55, 138, 221, 0.2);
+    --warn-soft: rgba(239, 159, 39, 0.2);
+    --danger-soft: rgba(226, 75, 74, 0.18);
+    --danger-line: rgba(226, 75, 74, 0.32);
+
+    --glass: rgba(23, 32, 43, 0.62);
+    --glass-2: rgba(23, 32, 43, 0.5);
+    --glass-hi: rgba(32, 44, 58, 0.86);
+    --glass-brd: rgba(255, 255, 255, 0.1);
+    --glass-brd-2: rgba(255, 255, 255, 0.07);
+    --hair: rgba(255, 255, 255, 0.08);
+
+    --bg: #0e1620;
+    --card: var(--glass);
+    --line: var(--glass-brd);
+    --track: rgba(148, 163, 184, 0.24);
+
+    --sh-in: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --sh-1: 0 1px 2px rgba(0, 0, 0, 0.32), 0 8px 22px -12px rgba(0, 0, 0, 0.55), var(--sh-in);
+    --sh-2: 0 16px 38px -20px rgba(0, 0, 0, 0.62), var(--sh-in);
+
+    --c-photo: #35c7b0;
+    --c-video: #6aa7e8;
+    --c-audio: #a78bfa;
+    --c-doc: #f0b04b;
+    --c-archive: #ee7372;
+    --c-other: #8491a3;
+
+    --page-bg: linear-gradient(165deg, #0d1520 0%, #101a26 38%, #141626 72%, #0e1722 100%);
+  }
+}
