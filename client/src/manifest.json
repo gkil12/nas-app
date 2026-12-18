@@ -1,0 +1,131 @@
+{
+    "name" : "NAS 同步",
+    "appid" : "__UNI__5D7C629",
+    "description" : "把手机资料同步到个人 NAS",
+    "versionName" : "1.0.44",
+    "versionCode" : 144,
+    "transformPx" : false,
+    "vueVersion" : "3",
+    "app-plus" : {
+        "usingComponents" : true,
+        "nvueStyleCompiler" : "uni-app",
+        "compilerVersion" : 3,
+        "modules" : {
+            "Camera" : {},
+            "Gallery" : {},
+            "Contacts" : {}
+        },
+        "splashscreen" : {
+            "alwaysShowBeforeRender" : true,
+            "waiting" : true,
+            "autoclose" : true,
+            "delay" : 0
+        },
+        "distribute" : {
+            "android" : {
+                "packagename" : "com.nassync.app",
+                "minSdkVersion" : 23,
+                "targetSdkVersion" : 33,
+                "permissions" : [
+                    "<uses-permission android:name=\"android.permission.INTERNET\"/>",
+                    "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>",
+                    "<uses-permission android:name=\"android.permission.ACCESS_WIFI_STATE\"/>",
+                    "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\"/>",
+                    "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\"/>",
+                    "<uses-permission android:name=\"android.permission.READ_CONTACTS\"/>",
+                    "<uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\"/>",
+                    "<uses-permission android:name=\"android.permission.READ_MEDIA_VISUAL_USER_SELECTED\"/>",
+                    "<uses-permission android:name=\"android.permission.READ_MEDIA_VIDEO\"/>",
+                    "<uses-permission android:name=\"android.permission.MANAGE_EXTERNAL_STORAGE\"/>",
+                    "<uses-permission android:name=\"android.permission.FOREGROUND_SERVICE\"/>",
+                    "<uses-permission android:name=\"android.permission.FOREGROUND_SERVICE_DATA_SYNC\"/>",
+                    "<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\"/>",
+                    "<uses-permission android:name=\"android.permission.WAKE_LOCK\"/>",
+                    "<uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\"/>"
+                ]
+            },
+            "icons" : {
+                "android" : {
+                    "mdpi" : "src/static/app-icons/icon-mdpi.png",
+                    "hdpi" : "src/static/app-icons/icon-hdpi.png",
+                    "xhdpi" : "src/static/app-icons/icon-xhdpi.png",
+                    "xxhdpi" : "src/static/app-icons/icon-xxhdpi.png",
+                    "xxxhdpi" : "src/static/app-icons/icon-xxxhdpi.png"
+                },
+                "ios" : {
+                    "appstore" : "src/static/app-icons/icon-ios-1024.png",
+                    "iphone" : {
+                        "app@2x" : "src/static/app-icons/icon-ios-120.png",
+                        "app@3x" : "src/static/app-icons/icon-ios-180.png",
+                        "spotlight@2x" : "src/static/app-icons/icon-ios-80.png",
+                        "spotlight@3x" : "src/static/app-icons/icon-ios-120.png",
+                        "settings@2x" : "src/static/app-icons/icon-ios-58.png",
+                        "settings@3x" : "src/static/app-icons/icon-ios-87.png",
+                        "notification@2x" : "src/static/app-icons/icon-ios-40.png",
+                        "notification@3x" : "src/static/app-icons/icon-ios-60.png"
+                    },
+                    "ipad" : {
+                        "app@1x" : "src/static/app-icons/icon-ios-76.png",
+                        "app@2x" : "src/static/app-icons/icon-ios-152.png",
+                        "proapp@2x" : "src/static/app-icons/icon-ios-167.png",
+                        "spotlight@1x" : "src/static/app-icons/icon-ios-40.png",
+                        "spotlight@2x" : "src/static/app-icons/icon-ios-80.png",
+                        "settings@1x" : "src/static/app-icons/icon-ios-29.png",
+                        "settings@2x" : "src/static/app-icons/icon-ios-58.png",
+                        "notification@1x" : "src/static/app-icons/icon-ios-20.png",
+                        "notification@2x" : "src/static/app-icons/icon-ios-40.png"
+                    }
+                }
+            },
+            "splashscreen" : {
+                "android" : {
+                    "hdpi" : "src/static/app-icons/splash-hdpi.png",
+                    "xhdpi" : "src/static/app-icons/splash-xhdpi.png",
+                    "xxhdpi" : "src/static/app-icons/splash-xxhdpi.png",
+                    "xxxhdpi" : "src/static/app-icons/splash-xxxhdpi.png"
+                },
+                "background" : "#f1f4ea"
+            },
+            "ios" : {
+                "urlschemewhitelist" : [],
+                "privacyDescription" : {
+                    "NSPhotoLibraryUsageDescription" : "用于把相册照片与视频备份到你的个人 NAS",
+                    "NSPhotoLibraryAddUsageDescription" : "用于把 NAS 上的照片保存回相册",
+                    "NSLocalNetworkUsageDescription" : "用于在局域网内直连你的 NAS，避免走公网消耗流量"
+                },
+                "dSYMs" : false
+            },
+            "sdkConfigs" : {}
+        }
+    },
+    "h5" : {
+        "title" : "NAS 同步",
+        "router" : {
+            "mode" : "hash",
+            "base" : "./"
+        },
+        "optimization" : {
+            "treeShaking" : {
+                "enable" : true
+            }
+        }
+    },
+    "mp-weixin" : {
+        "appid" : "",
+        "setting" : {
+            "urlCheck" : false,
+            "es6" : true,
+            "minified" : true
+        },
+        "usingComponents" : true
+    },
+    "screenOrientation" : [
+        "portrait-primary",
+        "portrait-secondary",
+        "landscape-primary",
+        "landscape-secondary"
+    ],
+    "uniStatistics" : {
+        "enable" : false
+    }
+}

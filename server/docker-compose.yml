@@ -1,0 +1,100 @@
+services:
+  nas-sync:
+    build: .
+    image: nas-sync:0.2.0
+    container_name: nas-sync
+    restart: unless-stopped
+
+    ports:
+      - "8686:8686"
+
+    environment:
+      NAS_DATA_DIR: /data
+
+      # ── 落点映射 ──────────────────────────────────────────────────────────
+      # 写法 virtual:disk，逗号分隔可配多条；也接受 JSON 数组。
+      #   virtual = App 里看到的路径，刻意对齐 DSM File Station 里的共享文件夹名
+      #   disk    = 容器内实际路径，由下面 volumes 对应挂进来
+      # 群晖共享文件夹 /media 物理上在 /volume2/media，两者刻意保持可区分 ——
+      # 这样 App 里显示的路径和在 DSM 里看到的完全一致，不用做心算。
+      #
+      # 走环境变量（本行）与走 config.json 二选一，环境变量优先。
+      # 用环境变量的好处：在 DSM 的 Container Manager 图形界面里就能改，不必 SSH 编辑文件。
+      NAS_ROOTS: "/media:/volume2/media"
+
+      NAS_DEFAULT_TARGET: /media/手机备份
+      NAS_CHUNK_SIZE: "4194304"
+      TZ: Asia/Shanghai
+
+      # ── 归档配额（可选）─────────────────────────────────────────────────
+      # 管的是「我想给这个 App 用多少」，不是「NAS 还剩多少」——
+      # 后者由 /api/v1/stats 的 space 字段单独反映。0 或不写 = 不限。
+      # NAS_QUOTA: "2TB"          # 也接受 500GB / 2048（字节）这类写法
+
+      # ── 内置 TLS（可选）─────────────────────────────────────────────────
+      # 默认不启用：更推荐用 DSM 反向代理统一管证书，续期也不用自己管。
+      # 只想让容器自己监听 HTTPS 时才配这两行，且必须成对（只给一个会拒绝启动）。
+      # 私钥放在挂载进来的目录里，**不要**塞进环境变量：env 会出现在
+      # docker inspect 输出中和部分日志采集器里。
+      # NAS_TLS_KEY: /data/certs/server.key
+      # NAS_TLS_CERT: /data/certs/server.crt
+      # 用自签证书时，App 首次连接需要确认指纹（客户端会提示）。
+
+      # ── 照片引擎（可选，PiGallery2）─────────────────────────────────────
+      # 不配这组变量 = 照片层整体不存在，行为与老部署完全一致。
+      # 配了之后，App 的「相册 / 时间线 / 搜索」走我们的服务端代理去问引擎
+      # （引擎只做索引与检索，App 永远不直连它 —— 引擎凭据不能落手机）。
+      #
+      # ENGINE_ADMIN_USER / ENGINE_ADMIN_PASSWORD 是**引擎里那个管理员账号**，
+      # 必填：成员第一次看画廊时，服务端要用它去引擎里建成员账号并设路径权限。
+      # 少给的话服务**拒绝启动**（不是静默跳过）—— 不给凭据时的表现是
+      # 「画廊永远空着」，而报错只在家人点开相册时出现，太难查。
+      #
+      # 引擎那一侧的 compose 与排除清单见 deploy/DEPLOY-DSM.md「照片引擎」一节。
+      # ENGINE_URL: "http://198.51.100.1:9842"     # 引擎地址（同宿主机的另一容器走 docker 网桥网关）
+      # ENGINE_ADMIN_USER: "admin"
+      # ENGINE_ADMIN_PASSWORD: "换成引擎里那个口令"
+      # ENGINE_MODE: "member"                    # member（默认，双层隔离）| admin（单层，我们自己做路径过滤）
+      # ENGINE_API_PATH: "/pgapi"                # 引擎的 API 前缀，PiGallery2 默认就是它
+      # ENGINE_SESSION_TTL_MS: "21600000"        # 我们自己缓存引擎会话的时长（默认 6 小时）
+      # ENGINE_TIMEOUT_MS: "15000"               # 单次转发超时
+
+    # 群晖共享文件夹的属主不是 root。先用 `id <用户名>` 查真实 uid / gid，
+    # 再替换下面这行。填错的表现是文件能写进去但 DSM 里属主显示异常、且无法删除。
+    user: "1000:100"
+
+    # 每个落点一条挂载，宿主路径与容器路径保持同名 —— 服务端配置里的 disk 就填右边那个。
+    # 左边是 NAS 上的真实物理路径，右边是容器内看到的路径，两者刻意写成一样，
+    # 这样 SSH 进容器排查时看到的路径和 DSM 里一致，不用做心算。
+    volumes:
+      # 元数据库、分片暂存、回收站。放在 docker 共享文件夹里（volume1）
+      - /volume1/docker/nas_app/data:/data
+
+      # 对应 NAS_ROOTS 里的 /media → /volume2/media。
+      # 注意源在 volume2，与上面的 volume1 不同卷 —— 跨卷是允许的，互不影响。
+      # 服务端的秒传在同卷内走硬链接；跨卷自动退化为本地复制（手机仍然零流量）。
+      - /volume2/media:/volume2/media
+
+      # 想改用 config.json 而不是环境变量？先让文件存在，再取消下面这行注释，
+      # 同时删掉上面那行 NAS_ROOTS：
+      #   cd /volume1/docker/nas_app && node src/cli.js init     # 从 config.example.json 生成
+      #   vi config.json                                          # 按需修改
+      # ⚠ 文件必须先存在。否则 Docker 会创建同名**空目录**挂进来，服务端会直接报错
+      #   拒绝启动（这是故意的：带着错误落点静默运行，比启动失败难查得多）。
+      # - /volume1/docker/nas_app/config.json:/app/config.json:ro
+
+    healthcheck:
+      # 协议跟着配置走：开了内置 TLS 还去探 http 会永远不健康，
+      # 而那种「容器一直 unhealthy」的现象很容易被误判成服务崩了。
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          const https = process.env.NAS_TLS_KEY ? require('node:https') : require('node:http');
+          const opts = { rejectUnauthorized: false };
+          https.get('http' + (process.env.NAS_TLS_KEY ? 's' : '') + '://127.0.0.1:8686/api/v1/ping', opts, (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1));
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

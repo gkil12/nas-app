@@ -1,0 +1,43 @@
+# 依赖
+node_modules/
+guest-inbox/node_modules/
+
+# 本机部署环境与统一 Compose 运行数据
+.env
+.env.*
+!.env.example
+data/
+nas-sync-state/
+guest-inbox/data/
+guest-inbox/.env
+guest-inbox/.env.*
+
+# 构建产物
+dist/
+unpackage/
+*.log
+_install.log
+
+# 服务端运行数据：元数据库、分片暂存、回收站、设备令牌
+server/data/
+# 测试残渣。测试每次跑都会建 data-test-<随机后缀>，里面同样有 meta.db 与 token.txt（真凭据），
+# 所以必须整族忽略；只写 data-test/ 会漏掉所有 data-test-extra-* 这种带后缀的目录。
+server/data-test*/
+server/data-cfgtest*/
+# 落点映射配置，含本机真实路径，不入库（模板见 config.example.json）
+server/config.json
+
+# 客户端本地覆盖
+*.local
+
+# 客户端集成测试起的临时服务端数据目录（每个约 70 MB，跑一次留一个）
+client/.tmp-test-srv-*/
+
+# 系统
+.DS_Store
+Thumbs.db
+deploy/*.zip
+
+**/node_modules/
+**/__pycache__/
+*.pyc

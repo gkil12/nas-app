@@ -1,0 +1,17 @@
+# Dependencies are built into Node.js; the image has no runtime package installs.
+node_modules
+npm-debug.log
+.git
+.env
+.env.*
+data
+state
+state-isolated
+backups
+nas-uploads
+test/.tmp
+.browser-test
+.browser-test-fixtures
+artifacts
+*.zip
+.DS_Store

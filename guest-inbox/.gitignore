@@ -1,0 +1,16 @@
+node_modules/
+data/
+state/
+state-isolated/
+backups/
+nas-uploads/
+test/.tmp/
+.env
+.env.local
+.browser-test/
+.browser-test-fixtures/
+artifacts/
+*.zip
+*.log
+.DS_Store
+Thumbs.db

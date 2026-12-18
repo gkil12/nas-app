@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 150" fill="none">
+  <defs>
+    <linearGradient id="case" x2=".18" y2="1"><stop stop-color="#fffdf8"/><stop offset="1" stop-color="#d5d1c8"/></linearGradient>
+    <linearGradient id="side" x1="0" y1=".3" x2=".85" y2=".65"><stop stop-color="#c9c7bd"/><stop offset="1" stop-color="#a69f90"/></linearGradient>
+    <linearGradient id="bay" x2=".4" y2="1"><stop stop-color="#505452"/><stop offset="1" stop-color="#292b2b"/></linearGradient>
+    <radialGradient id="shade"><stop stop-color="#463b29" stop-opacity=".32"/><stop offset="1" stop-color="#594e3d" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="91" cy="125" rx="88" ry="24" fill="url(#shade)"/>
+  <path d="m48 122 1 7 16 3 2-7m48-14 1 7 14 1 2-8" fill="#45433c"/>
+  <path d="M21 37Q20 31 28 28l47-15q6-2 14-1l62 10q8 1 8 10v70q0 8-8 11l-42 20q-5 3-13 2L30 124q-9-1-9-10z" fill="url(#case)" stroke="#898276" stroke-opacity=".52"/>
+  <path d="M24 32q3-3 9-3l44-14q4-2 11-1l64 10-47 19q-5-3-10-3z" fill="#fffefb"/>
+  <path d="M105 43q4 3 4 10v72q0 5-4 8l47-22q5-2 5-10V31q0-6-4-6z" fill="url(#side)"/>
+  <g transform="matrix(1 .156 0 1 21 30)">
+    <rect x="1" y="1" width="85" height="89" rx="9" stroke="#fffdf6" stroke-width="1.6"/>
+    <rect x="9" y="10" width="56" height="70" rx="5" fill="#161c1d"/>
+    <g id="drive">
+      <rect x="11" y="12" width="25" height="66" rx="3" fill="url(#bay)"/>
+      <path d="M14 15h18" stroke="#757975" stroke-linecap="round"/>
+      <rect x="15" y="57" width="17" height="16" rx="3" fill="#191e1e"/>
+      <path d="M17 69h13" stroke="#555952" stroke-width="3" stroke-linecap="round"/>
+      <path d="M20 23h7" stroke="#86edb6" stroke-width="2.8" stroke-linecap="round"/>
+    </g>
+    <use href="#drive" x="27"/>
+    <circle cx="75" cy="17" r="3.5" fill="#f27743"/>
+    <path d="M74 30h2m-2 6h2m-2 6h2" stroke="#638374" stroke-width="2.6" stroke-linecap="round"/>
+    <rect x="71" y="63" width="8" height="14" rx="3" fill="#b6b4a9"/><path d="M75 66v8" stroke="#484941" stroke-width="2.6" stroke-linecap="round"/>
+  </g>
+  <g stroke="#837f74" stroke-width="2" stroke-linecap="round" opacity=".58"><path d="M123 83v25m5-27v25m5-27v24m5-26v24m5-26v24"/></g>
+</svg>

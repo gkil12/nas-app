@@ -1,0 +1,131 @@
+{
+  "easycom": {
+    "autoscan": true,
+    "custom": {
+      "^wd-(.*)": "@wot-ui/ui/components/wd-$1/wd-$1.vue"
+    }
+  },
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/album/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/content/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/gallery/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/nas-gallery/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/nas-files/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/guest-inbox/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/files/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/queue/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/me/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/admin-recovery/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/connect/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/target/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/detail/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/stats/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/browse/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/devices/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/members/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/dirs/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/family-config/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/security/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/contacts/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/duplicates/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/onboard/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/_libcheck/index",
+      "style": { "navigationStyle": "custom" }
+    }
+  ],
+  "tabBar": {
+    "color": "#676D81",
+    "selectedColor": "#4642C8",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "white",
+    "list": [
+      { "pagePath": "pages/content/index", "text": "本机" },
+      { "pagePath": "pages/index/index", "text": "传输" },
+      { "pagePath": "pages/nas-gallery/index", "text": "云相册" },
+      { "pagePath": "pages/nas-files/index", "text": "文件" },
+      { "pagePath": "pages/me/index", "text": "设置" }
+    ]
+  },
+  "globalStyle": {
+    "navigationStyle": "custom",
+    "backgroundColor": "#F5F6FA",
+    "backgroundColorTop": "#F5F6FA",
+    "backgroundColorBottom": "#F5F6FA",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "NAS 同步"
+  }
+}

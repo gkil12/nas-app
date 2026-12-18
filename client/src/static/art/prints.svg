@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 157" fill="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#80b6c7"/><stop offset="1" stop-color="#fce1ac"/></linearGradient>
+    <linearGradient id="envelope" x1=".2" y1="0" x2=".5" y2="1"><stop stop-color="#ff9d5f"/><stop offset="1" stop-color="#f66a31"/></linearGradient>
+    <radialGradient id="shadow"><stop stop-color="#832d10" stop-opacity=".24"/><stop offset="1" stop-color="#832d10" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="90" cy="136" rx="83" ry="16" fill="url(#shadow)"/>
+  <g transform="rotate(-13 81 86)">
+    <path d="M28 70V47q0-6 7-6h30l10 9h58q7 0 7 7v67q0 7-8 7H36q-8 0-8-7z" fill="#c85022"/>
+    <rect x="36" y="34" width="86" height="85" rx="4" fill="#fffbf5" stroke="#c6aa8f"/>
+    <path d="M42 40h74v64H42z" fill="#f7be86"/><circle cx="60" cy="55" r="9" fill="#fff6c4"/>
+    <path d="M42 74q21-22 47-1l27-8v38H42z" fill="#c3704d"/>
+  </g>
+  <g transform="rotate(12 109 57)">
+    <rect x="64" y="13" width="86" height="92" rx="4" fill="#56412e" opacity=".15"/>
+    <rect x="67" y="11" width="86" height="92" rx="4" fill="#fffefb" stroke="#d7cbb5"/>
+    <path d="M73 17h74v69H73z" fill="url(#sky)"/><circle cx="126" cy="34" r="10" fill="#fff3c3"/>
+    <path d="m73 56 19-18 29 25 14-13 12 8v28H73z" fill="#849b87"/>
+    <path d="m83 47 9-9 11 10-9-3-2 3-3-3z" fill="#f2f0e2"/>
+    <path d="M73 55c24 5 20 15 43 5 12-6 20-10 31-11v37H73z" fill="#265957"/>
+    <path d="M73 68q23 7 41 1l33-10v27H73z" fill="#5e8c83"/>
+    <path d="m92 71 34-5m-12 8 15-3" stroke="#cee3ca" stroke-linecap="round"/>
+  </g>
+  <path d="M21 85q-2-7 6-8l42-5q4-1 9 1l9 5 60-7q9-1 9 8l-5 42q0 6-7 7L43 140q-6 0-8-6z" fill="url(#envelope)" stroke="#ea672c"/>
+  <path d="m27 79 43-5q3-1 7 1l9 5 62-7" stroke="#ffca8e" stroke-width="2" stroke-linecap="round"/>
+  <path d="m95 119-3-23m-9 12 9-12 12 9" stroke="#fff8eb" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 19v17m-8-8h16m117 10v11m-5-5h11" stroke="#ef7736" stroke-width="2.8" stroke-linecap="round"/>
+</svg>

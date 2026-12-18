@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+**/node_modules
+client
+docs
+deploy
+server/data*
+server/config.json
+guest-inbox/test
+guest-inbox/.tmp
+guest-inbox/data

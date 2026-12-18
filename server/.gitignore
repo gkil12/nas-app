@@ -1,0 +1,6 @@
+data/
+data-test*/
+data-cfgtest*/
+config.json
+node_modules/
+*.log

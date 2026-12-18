@@ -1,0 +1,348 @@
+/**
+ * 启动幕布样式（v4「拾光」明亮版）。行为与时机见 `platform/bootSplash.ts`。
+ *
+ * 构图来自 docs/ui-design/muse-v4-app-motion/src/prototype.html 的 boot 屏：
+ * 蓝紫渐变徽章 + 多层弧环 + 「拾光」大字 + 拼音 + 三色下划线 + 一句 tagline + 三点。
+ * 全部入场/循环动画只动 transform 与 opacity；减弱动态效果下隐藏所有循环装饰。
+ */
+
+.boot-splash {
+  --boot-card: 124px;
+  --boot-ink: #2d2668;
+  --boot-muted: #6c7093;
+  --boot-line: rgba(255, 255, 255, .9);
+
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #f7f5ff;
+  background-image:
+    radial-gradient(ellipse 74% 40% at 50% 44%, rgba(105, 112, 255, .16), transparent 72%),
+    radial-gradient(ellipse 62% 30% at 12% 4%, rgba(255, 190, 170, .28), transparent 72%),
+    radial-gradient(ellipse 64% 34% at 90% 94%, rgba(79, 209, 176, .24), transparent 72%),
+    linear-gradient(178deg, #fffaf8 0%, #f5f2ff 46%, #effaff 100%);
+  opacity: 0;
+  animation: boot-fade 180ms ease-out forwards;
+  /* 幕布只“盖着看”，不接事件：下面的页面和用户的第一下输入都能直接穿过。 */
+  pointer-events: none;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+.boot-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateY(-3%);
+}
+
+/* 徽章与外扩弧环的舞台。弧环比卡片大一倍，给连接 NAS 的光环留位置。 */
+.boot-orbit {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 258px;
+  height: 258px;
+}
+
+.boot-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 116px;
+  height: 116px;
+  margin: -58px 0 0 -58px;
+  border: 1.5px solid rgba(85, 100, 245, .36);
+  border-radius: 34px;
+  opacity: 0;
+  animation: boot-ring 2.4s cubic-bezier(.2, .6, .2, 1) infinite;
+}
+
+.boot-ring:nth-of-type(2) {
+  border-color: rgba(79, 209, 176, .55);
+  animation-delay: .22s;
+}
+
+.boot-ring:nth-of-type(3) {
+  border-color: rgba(154, 125, 246, .46);
+  animation-delay: .44s;
+}
+
+.boot-ring:nth-of-type(4) {
+  border-color: rgba(255, 158, 138, .5);
+  animation-delay: .66s;
+}
+
+.boot-card {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--boot-card);
+  height: var(--boot-card);
+  border-radius: 33px;
+  background-color: #6b70ff;
+  background-image: linear-gradient(145deg, #5f92ff, #6b70ff 42%, #ad82fb);
+  box-shadow:
+    0 26px 38px -20px rgba(82, 84, 223, .82),
+    inset 0 2px 2px rgba(255, 255, 255, .42),
+    inset 0 -7px 16px rgba(73, 54, 180, .18);
+  opacity: 0;
+  animation:
+    boot-card-in 420ms cubic-bezier(.2, .7, .2, 1) forwards,
+    boot-float 2.6s ease-in-out 580ms infinite;
+}
+
+.boot-glyph {
+  display: block;
+  width: 76px;
+  height: 76px;
+  overflow: visible;
+}
+
+/* 徽章两侧的小星芒，和装置微光呼应 */
+.boot-spark {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 10px 2px rgba(120, 128, 255, .55);
+  opacity: 0;
+  animation: boot-spark 2.2s ease-in-out infinite;
+}
+
+.boot-spark:nth-of-type(1) {
+  left: 34px;
+  top: 74px;
+}
+
+.boot-spark:nth-of-type(2) {
+  right: 40px;
+  top: 162px;
+  width: 5px;
+  height: 5px;
+  animation-delay: .7s;
+  background: #c7fff2;
+}
+
+.boot-spark:nth-of-type(3) {
+  right: 58px;
+  top: 44px;
+  width: 4px;
+  height: 4px;
+  animation-delay: 1.3s;
+  background: #ffd6c9;
+}
+
+.boot-title {
+  margin: 2px 0 0;
+  font-family: 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', -apple-system, sans-serif;
+  font-size: clamp(52px, 16vw, 63px);
+  font-weight: 900;
+  line-height: 1.05;
+  letter-spacing: .11em;
+  text-indent: .11em;
+  color: var(--boot-ink);
+  opacity: 0;
+  animation: boot-rise 460ms cubic-bezier(.2, .7, .2, 1) 120ms forwards;
+}
+
+.boot-phonetic {
+  margin: 12px 0 0;
+  font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: .46em;
+  text-indent: .46em;
+  color: var(--boot-muted);
+  opacity: 0;
+  animation: boot-rise 420ms ease-out 240ms forwards;
+}
+
+.boot-rule {
+  width: 82px;
+  height: 3px;
+  margin-top: 17px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #5868ff, #57d8bb 54%, #ffa08f);
+  transform-origin: center;
+  animation: boot-rule 420ms cubic-bezier(.2, .7, .2, 1) 300ms both;
+}
+
+.boot-hint {
+  margin: 34px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.7;
+  letter-spacing: .14em;
+  text-indent: .14em;
+  color: var(--boot-muted);
+  opacity: 0;
+  animation: boot-rise 420ms ease-out 380ms forwards;
+}
+
+.boot-dots {
+  display: flex;
+  gap: 5px;
+  margin-top: 18px;
+  opacity: 0;
+  animation: boot-rise 360ms ease-out 480ms forwards;
+}
+
+.boot-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #7f88e8;
+  animation: boot-dot 1.4s ease-in-out infinite;
+}
+
+.boot-dots i:nth-child(2) {
+  background: #5cc9b2;
+  animation-delay: .18s;
+}
+
+.boot-dots i:nth-child(3) {
+  background: #ff9d87;
+  animation-delay: .36s;
+}
+
+/* 离场：只淡 opacity，并暂停子级循环动画，淡出的 300ms 不再占合成器/CPU。 */
+.boot-splash[data-leaving='1'] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 300ms ease-in;
+  animation: none;
+}
+
+.boot-splash[data-leaving='1'] .boot-stage * {
+  animation-play-state: paused !important;
+}
+
+@keyframes boot-fade {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes boot-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(.88);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.04);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes boot-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(-1.4deg);
+  }
+}
+
+@keyframes boot-ring {
+  0% {
+    opacity: 0;
+    transform: scale(.66);
+  }
+  32% {
+    opacity: .9;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.72);
+  }
+}
+
+@keyframes boot-spark {
+  0%,
+  100% {
+    opacity: 0;
+    transform: translateY(3px) scale(.6);
+  }
+  50% {
+    opacity: .95;
+    transform: translateY(-3px) scale(1);
+  }
+}
+
+@keyframes boot-rise {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes boot-rule {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes boot-dot {
+  0%,
+  100% {
+    opacity: .28;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+/* 系统开了「减弱动态效果」：只留幕布淡入淡出，不播徽章回弹、弧环、呼吸与光点。 */
+@media (prefers-reduced-motion: reduce) {
+  .boot-splash *,
+  .boot-splash[data-leaving='1'] .boot-stage * {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .boot-card,
+  .boot-title,
+  .boot-phonetic,
+  .boot-rule,
+  .boot-hint,
+  .boot-dots {
+    opacity: 1;
+    transform: none;
+  }
+
+  .boot-ring,
+  .boot-spark {
+    display: none;
+  }
+}
+
+/* 简版材质（html[data-mat="simple"]）：去掉投影与全部循环装饰，省 GPU。 */
+html[data-mat='simple'] .boot-card {
+  box-shadow: none;
+}
+
+html[data-mat='simple'] .boot-ring,
+html[data-mat='simple'] .boot-spark,
+html[data-mat='simple'] .boot-dots {
+  display: none;
+}
