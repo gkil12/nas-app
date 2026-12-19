@@ -80,8 +80,62 @@ export function normalizeAlbumName(raw: string): string {
     .toLowerCase();
 }
 
-/** 来源 → 相册名规则。只覆盖微信/QQ 两类；手机自己拍的走「相机胶卷」「截图」已有逻辑 */
+/**
+ * 来源 → 相册名规则。
+ *
+ * **四个照片来源都必须在这里有规则。** 早先这里只有微信/QQ 两条，手机自己拍的
+ * 「相机胶卷」和「截图」交给页面各自判断 —— 结果「内容」页对这两个来源永远
+ * `matchAlbums()` 返回空数组（规则缺失时按契约返回 `[]`），界面固定显示
+ * 「这台手机上没找到『相机胶卷』对应的相册」。真机上（小米平板 / MIUI，
+ * DCIM/Camera 下 105 张图，bucket 名就是 `Camera`）照片明明就在，用户没法备份。
+ * 规则集中在这一处之后，页面不再各猜一套。
+ */
 export const PHOTO_ALBUM_RULES: Partial<Record<SourceId, AlbumRule>> = {
+  /**
+   * 相机胶卷。
+   *
+   * 只认相机自己的桶。截图、录屏、微信/QQ/拼多多/微博/抖音的下载图**都不是**
+   * 手机自己拍的，混进来等于把家人聊天里存下的图当成本人照片备份。
+   *
+   * 刻意不写 `dcim`：截图也躺在 `DCIM/` 下面，按父目录名匹配会把截图整桶吞进来。
+   */
+  album: {
+    exact: ['camera', '相机', '相机胶卷', 'cameraroll'],
+    keywords: ['camera', '相机'],
+    excludes: [
+      'screenshot',
+      'screencap',
+      'screenrecord',
+      '截图',
+      '截屏',
+      '录屏',
+      'wechat',
+      'weixin',
+      '微信',
+      'tencent',
+      'qq',
+      'pdd',
+      'pinduoduo',
+      'weibo',
+      'douyin',
+      'kuaishou',
+      'bilibili',
+      'wxwork',
+      '企业微信',
+    ],
+  },
+  /**
+   * 截图。
+   *
+   * 各家桶名差异很大：`Screenshots`（AOSP/MIUI）、`截图`、`ScreenShot`、
+   * `截屏`。四个都收。`ScreenRecorder` 是录屏视频桶，不是截图 —— 排除掉，
+   * 否则一段录屏会被当成截图备份。
+   */
+  screenshot: {
+    exact: ['screenshots', 'screenshot', '截屏', '截图', '屏幕截图', 'screencaps'],
+    keywords: ['screenshot', 'screencap', '截屏', '截图'],
+    excludes: ['screenrecord', '录屏'],
+  },
   wechatPhoto: {
     // 同一台手机上「微信」常常同时存在两个相册：老版本的 WeiXin 与
     // 新版本按时间分的 WeChat。两个都要收，否则早期保存的图会被漏掉。

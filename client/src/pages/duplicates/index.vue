@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
+import { useStartupLoad } from '../../platform/startup';
 import AppHeader from '../../components/AppHeader.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import Skeleton from '../../components/Skeleton.vue';
@@ -33,7 +34,8 @@ import type { DuplicateGroup, DuplicatesResponse } from '../../api/types';
 const connection = useConnectionStore();
 
 const data = ref<DuplicatesResponse | null>(null);
-const loading = ref(false);
+const startup = useStartupLoad();
+const { loading, waiting: startupWaiting, timedOut: startupTimedOut } = startup;
 const loadError = ref('');
 const busy = ref(false);
 /** 当前展开明细的那一组。一次只开一个 —— 同时铺开几十组会让页面失控 */
@@ -44,18 +46,19 @@ onShow(() => {
 });
 
 async function load(): Promise<void> {
-  const client = connection.client;
-  if (!client) return;
-  loading.value = true;
-  loadError.value = '';
-  try {
-    data.value = await client.listDuplicates();
-  } catch (e) {
-    loadError.value = e instanceof Error ? e.message : String(e);
-    data.value = null;
-  } finally {
-    loading.value = false;
-  }
+  await startup.run(async (isCurrent) => {
+    const client = connection.client;
+    if (!client) return;
+    loadError.value = '';
+    try {
+      const next = await client.listDuplicates();
+      if (isCurrent()) data.value = next;
+    } catch (e) {
+      if (!isCurrent()) return;
+      loadError.value = e instanceof Error ? e.message : String(e);
+      data.value = null;
+    }
+  });
 }
 
 const groups = computed<DuplicateGroup[]>(() => data.value?.groups ?? []);
@@ -178,8 +181,11 @@ function openConnect(): void {
         @action="load"
       />
 
+      <view v-if="startupWaiting" class="card startup-state">
+        <view class="note" style="margin: 0">{{ startupTimedOut ? '正在连接 NAS，请稍候…' : '正在读取…' }}</view>
+      </view>
       <EmptyState
-        v-if="!connection.client"
+        v-else-if="!connection.client"
         icon="☁"
         title="还没有连上 NAS"
         desc="重复文件要拿 NAS 上的归档来比对，连上之后才有得看。"

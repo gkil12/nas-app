@@ -8,6 +8,8 @@ import { allowedDirsOf, gateway, within } from '../paths.js';
 import { requireRoot } from '../auth.js';
 import { targets } from '../db.js';
 
+import { moveFile } from '../file-move.js';
+
 /** 与客户端共享的错误分类：可写性 / 空间 / 类型 */
 
 async function volumeSpace(abs) {
@@ -156,6 +158,13 @@ export function register(router) {
     await fsp.mkdir(target.abs, { recursive: true });
     targets.touch(target.virtual);
     json(res, 201, { ok: true, path: target.virtual });
+  });
+
+  /** Move an existing ordinary file to an existing directory, keeping its name. */
+  router.add('POST', '/api/v1/fs/move', async (req, res, p, ctx) => {
+    const body = await readJson(req, config.maxBodyBytes);
+    const result = await moveFile(body, ctx);
+    json(res, 200, result);
   });
 
   /** 提交前的预检：可写性 + 卷剩余空间 + 是否软链接 */

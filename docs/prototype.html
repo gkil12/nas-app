@@ -387,7 +387,7 @@
 
         <section class="view on" id="v-overview">
           <div class="hdr">
-            <div class="ttl">同步<small id="conn-line">HeRui-NAS · 内网 12ms</small></div>
+             <div class="ttl">同步<small id="conn-line">Home-NAS · 内网 12ms</small></div>
             <div class="iconbtn" onclick="toast('这里放设备切换与快捷操作')">···</div>
           </div>
 
@@ -696,10 +696,10 @@
           <div class="card pad" style="display:flex;align-items:center;gap:14px">
             <div style="width:48px;height:48px;border-radius:16px;background:var(--primary-soft);
                         display:flex;align-items:center;justify-content:center;font-size:16px;
-                        font-weight:500;color:var(--primary-dark);flex:none">何</div>
+                        font-weight:500;color:var(--primary-dark);flex:none">管</div>
             <div style="flex:1;min-width:0">
-              <div style="font-size:15px;font-weight:500">何睿</div>
-              <div style="font-size:12px;color:var(--muted);margin-top:3px">Pixel 9 Pro · 已授权 2 台设备</div>
+              <div style="font-size:15px;font-weight:500">家庭管理员</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px">Android 手机 · 已授权 2 台设备</div>
             </div>
           </div>
 
@@ -707,7 +707,7 @@
           <div class="rows">
             <div class="row tap" onclick="go('connect','profile')">
               <div class="thumb"></div>
-              <div class="main"><div class="n">NAS 连接设置</div><div class="m">HeRui-NAS · 内网 192.168.88.10</div></div>
+              <div class="main"><div class="n">NAS 连接设置</div><div class="m">Home-NAS · 内网 nas.local</div></div>
               <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
             </div>
             <div class="row tap" onclick="toast('每台设备独立令牌，可单独吊销')">
@@ -735,7 +735,7 @@
 
           <div class="sect">数据</div>
           <div class="rows">
-            <div class="row tap" onclick="toast('照片 1.02 TB · 视频 214 GB · 文档 46 GB')">
+            <div class="row tap" onclick="toast('照片 1,020 GB · 视频 214 GB · 文档 46 GB')">
               <div class="main"><div class="n">存储与统计</div><div class="m">累计归档 1.28 TB</div></div>
               <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
             </div>
@@ -765,8 +765,8 @@
               </svg>
             </div>
             <div style="flex:1;min-width:0">
-              <div style="font-size:15px;font-weight:500">HeRui-NAS</div>
-              <div style="font-size:12px;color:var(--muted);margin-top:3px">DS923+ · 剩余 3.4 TB</div>
+               <div style="font-size:15px;font-weight:500">Home-NAS</div>
+               <div style="font-size:12px;color:var(--muted);margin-top:3px">NAS · 剩余 3.4 TB</div>
             </div>
             <span style="font-size:12px;color:var(--primary);flex:none">已连接</span>
           </div>
@@ -781,15 +781,15 @@
           <div class="sect">地址与凭据</div>
           <div class="rows">
             <div class="row">
-              <div class="main"><div class="m">内网地址（优先）</div><div class="n" style="margin-top:3px;font-family:var(--mono);font-size:13px">192.168.88.10:8443</div></div>
+               <div class="main"><div class="m">内网地址（优先）</div><div class="n" style="margin-top:3px;font-family:var(--mono);font-size:13px">nas.local:8443</div></div>
               <span class="chip on" style="flex:none;cursor:default">使用中</span>
             </div>
             <div class="row">
-              <div class="main"><div class="m">外网地址（兜底）</div><div class="n" style="margin-top:3px;font-family:var(--mono);font-size:13px">nas.herui.dev:443</div></div>
+               <div class="main"><div class="m">外网地址（兜底）</div><div class="n" style="margin-top:3px;font-family:var(--mono);font-size:13px">nas.example.com:443</div></div>
               <span class="tag" style="color:var(--muted)">待机</span>
             </div>
             <div class="row tap" onclick="toast('设备令牌可随时在 NAS 后台吊销')">
-              <div class="main"><div class="m">账号 · 设备令牌</div><div class="n" style="margin-top:3px">herui · 本机已授权</div></div>
+               <div class="main"><div class="m">账号 · 设备令牌</div><div class="n" style="margin-top:3px">user · 本机已授权</div></div>
               <svg class="chev" width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3l4 4-4 4"/></svg>
             </div>
             <div class="row tap" onclick="go('remote','connect','default')">
@@ -1287,7 +1287,7 @@
     set('dMeta', fmtBytes(S.bytes) + ' / ' + fmtBytes(S.total) + ' · ' + speed.toFixed(1) + ' MB/s');
     set('dNote', '断点已记录：' + S.chunks + ' / ' + CHUNKS + ' 片。中断后恢复只补 '
       + (CHUNKS - S.chunks) + ' 片，不重传已落盘部分。');
-    set('conn-line', 'HeRui-NAS · 内网 ' + (12 + (S.t % 3)) + 'ms');
+    set('conn-line', 'Home-NAS · 内网 ' + (12 + (S.t % 3)) + 'ms');
 
     paintChunks();
   }

@@ -1,4 +1,10 @@
 {
+  "easycom": {
+    "autoscan": true,
+    "custom": {
+      "^wd-(.*)": "@wot-ui/ui/components/wd-$1/wd-$1.vue"
+    }
+  },
   "pages": [
     {
       "path": "pages/index/index",
@@ -17,6 +23,18 @@
       "style": { "navigationStyle": "custom" }
     },
     {
+      "path": "pages/nas-gallery/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/nas-files/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/guest-inbox/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
       "path": "pages/files/index",
       "style": { "navigationStyle": "custom" }
     },
@@ -26,6 +44,10 @@
     },
     {
       "path": "pages/me/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/admin-recovery/index",
       "style": { "navigationStyle": "custom" }
     },
     {
@@ -75,13 +97,34 @@
     {
       "path": "pages/duplicates/index",
       "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/onboard/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/_libcheck/index",
+      "style": { "navigationStyle": "custom" }
     }
   ],
+  "tabBar": {
+    "color": "#676D81",
+    "selectedColor": "#4642C8",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "white",
+    "list": [
+      { "pagePath": "pages/content/index", "text": "本机" },
+      { "pagePath": "pages/index/index", "text": "传输" },
+      { "pagePath": "pages/nas-gallery/index", "text": "云相册" },
+      { "pagePath": "pages/nas-files/index", "text": "文件" },
+      { "pagePath": "pages/me/index", "text": "设置" }
+    ]
+  },
   "globalStyle": {
     "navigationStyle": "custom",
-    "backgroundColor": "#F1F5FA",
-    "backgroundColorTop": "#E7F0F8",
-    "backgroundColorBottom": "#EAF1F8",
+    "backgroundColor": "#F5F6FA",
+    "backgroundColorTop": "#F5F6FA",
+    "backgroundColorBottom": "#F5F6FA",
     "navigationBarTextStyle": "black",
     "navigationBarTitleText": "NAS 同步"
   }

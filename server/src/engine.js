@@ -5,51 +5,14 @@ import { config } from './config.js';
 import { HttpError } from './http.js';
 import { users } from './db.js';
 import { normalizeVirtual } from './safe-path.js';
-import { allowedDirsOf, within, normalizeRelDir } from './paths.js';
+import { within, normalizeRelDir } from './paths.js';
+import { assertPhotoDiskScope, isMediaType, joinVirtual, mediaTypeOf, resolvePhotoView } from './photos-scope.js';
 
-/**
- * 照片引擎代理（PiGallery2）。见 docs/PHOTO-MANAGER-PLAN.md §3.6 / §4.6。
- *
- * 一句话：**引擎只做索引与检索，我们做隔离与写操作。** App 永远不直连引擎 ——
- * 引擎凭据落在手机里等于把隔离闸门交出去（§3.2），所以这条链路是
- * `App → 我们的服务端（本文件）→ 引擎 API`。
- *
- * ── 两处必须理解清楚的设计 ──────────────────────────────────────────
- *
- * ① **双层隔离（§3.6）。** 不是「拿一把全量凭据读完再由我们过滤」：
- *    代理层用**该成员自己的引擎账号**转发请求，引擎自己按 `permissions`
- *    白名单放行或 403（第一层）；同时我们在转发前又按 `users.dirs` 过一遍（第二层）。
- *    两层都要有 —— 引擎侧的账号与权限是**我们拼出来的**，拼错了必须在这里就拦住，
- *    不能指望「引擎会兜住」。
- *
- * ② **引擎的形状全部集中在本文件顶部。** PiGallery2 没有官方 API 文档（§九），
- *    下面每一条路径、字段名都是「照社区整理的源码接口表」写的**假设**。
- *    真机第一次接入时逐条核对，**只改这一处** —— 这正是「引擎可插拔」能成立的前提：
- *    哪天要换成 Immich，改的是这份适配器，App、隔离模型、上传链路一行不用动。
- *
- * ── 未接入时的行为 ────────────────────────────────────────────────
- * `config.engine === null` 时本模块**整体不存在**：所有导出要么如实回
- * 「未接入」，要么是空操作。不部署引擎的老部署行为一个字节都不变。
- */
+export { mediaTypeOf };
 
-/**
- * ★ 引擎侧的「图片根」怎么写。
- *
- * PiGallery2 是目录优先，它的目录参数用 `*` 表示图片根（源码里的 DirectoryPath 根常量）。
- * **未核实** —— 真机接入时这里改一个字符即可，全项目只此一处。
- * 单测里断言了「我们的根 → 这个常量」，所以改它会立刻被测试看见。
- */
-const ENGINE_ROOT = '*';
-
-/**
- * ★ 引擎 API 形状（**全部未核实**，集中在此）。
- *
- * 会话怎么带：PiGallery2 认 `x-session-id` 头（也认同名 cookie），
- * 以及除登录外**所有已认证接口都要带** `CSRF-Token` 头（该 token 在登录响应里下发）。
- * 这两条是本文件里最容易随版本变的东西，所以提到常量里。
- */
-const HDR_SESSION = 'x-session-id';
-const HDR_CSRF = 'CSRF-Token';
+/** PiGallery2 3.8.0 adapter. Engine cookies and credentials stay on the NAS;
+ * every read is also checked against nas_app member directory permissions. */
+const ENGINE_ROOT = '/';
 
 const B = config.engine ? `${config.engine.url}${config.engine.apiPath}` : null;
 
@@ -57,34 +20,57 @@ const B = config.engine ? `${config.engine.url}${config.engine.apiPath}` : null;
 const encodeSegs = (p) => String(p).split('/').map(encodeURIComponent).join('/');
 
 const api = {
-  login: () => `${B}/api/user/login`,
-  me: () => `${B}/api/user/me`,
-  /** ★ 建用户。形状未核实：按引擎自身 UserDTO（name / password / role / permissions） */
-  createUser: () => `${B}/api/user`,
-  /** ★ 改 / 删某个用户。同样未核实 */
-  user: (name) => `${B}/api/user/${encodeURIComponent(name)}`,
-  users: () => `${B}/api/user/list`,
+  login: () => `${B}/user/login`,
+  me: () => `${B}/user/me`,
+  createUser: () => `${B}/user`,
+  user: (id) => `${B}/user/${id}`,
+  userSettings: (id) => `${B}/user/${id}/settings`,
+  users: () => `${B}/user/list`,
   /** 列目录 / 取文件：`content/{路径}`，带 size 时取缩略图或预览 */
   content: (enginePath, size) =>
-    `${B}/api/gallery/content${encodePath(enginePath)}${size ? `/${encodeURIComponent(size)}` : ''}`,
+    `${B}/gallery/content${encodePath(enginePath)}${size ? `/${encodeURIComponent(size)}` : ''}`,
   /** 搜索：DTO 是 JSON 编码后塞进路径（§2.4） */
-  search: (dto) => `${B}/api/search/${encodeURIComponent(JSON.stringify(dto))}`,
-  autocomplete: (text) => `${B}/api/autocomplete/${encodeURIComponent(text)}`,
-  /** ★ 重索引。形状未核实；§九 的兜底是引擎自己按 cachedFolderTimeout 自动重扫 */
-  reindex: () => `${B}/api/gallery/reindex`,
+  search: (dto) => `${B}/search/${encodeURIComponent(JSON.stringify(dto))}`,
+  autocomplete: (text) => `${B}/autocomplete/${encodeURIComponent(text)}`,
+  reindex: () => `${B}/admin/jobs/scheduled/Indexing/start`,
 };
 
 /** 引擎路径 → URL 片段。`*`（根）与 `/` 都要能落到 `content/` 上 */
 function encodePath(enginePath) {
   const p = String(enginePath ?? ENGINE_ROOT);
-  if (p === ENGINE_ROOT) return `/${ENGINE_ROOT}`;
+  if (p === ENGINE_ROOT) return '/';
   return p.startsWith('/') ? encodeSegs(p) : `/${encodeSegs(p)}`;
+}
+
+function mergeCookies(previous, updates) {
+  const jar = new Map(previous.split('; ').filter(Boolean).map(pair => [pair.split('=')[0], pair]));
+  for (const line of updates) {
+    const pair = line.split(';')[0];
+    const name = pair.split('=')[0];
+    if (name === 'pigallery2-session' || name === 'pigallery2-session.sig') jar.set(name, pair);
+  }
+  return [...jar.values()].join('; ');
+}
+
+function userSettingsOf(dirs) {
+  const normalized = dirs.map(normalizeRelDir);
+  if (normalized.some(dir => /[*?]/.test(dir))) throw new Error('照片权限目录不能包含 * 或 ?');
+  return {
+    overrideAllowBlockList: true, allowQuery: null, blockQuery: null,
+    allowDirectoryList: normalized.map(dir => ({type: 102, matchType: 3, value: dir ? dir + '/*' : '*'})),
+    blockDirectoryList: normalized.length ? [] : [{type: 102, matchType: 3, value: '*'}],
+  };
+}
+
+async function engineUserId(name, session) {
+  const result = unwrap(await call('GET', api.users(), {session}), '查找成员账号');
+  return result?.find(user => user.name === name)?.id ?? null;
 }
 
 /* ─────────────────────── 会话缓存 ─────────────────────── */
 
 /**
- * 会话缓存：identityKey → `{ sessionId, csrfToken, expiresAt }`。
+ * 会话缓存：identityKey → `{ cookie, expiresAt }`。
  *
  * 为什么按身份缓存而不是每次请求登一次：登录是一次 PBKDF 校验（引擎侧要算），
  * 而画廊一屏就要拉几十张缩略图 —— 每张图登一次，NAS 上直接被打满。
@@ -140,8 +126,7 @@ async function call(method, url, { body, session, raw = false } = {}) {
   const timer = setTimeout(() => ac.abort(), config.engine.timeoutMs);
   const headers = {};
   if (session) {
-    headers[HDR_SESSION] = session.sessionId;
-    if (session.csrfToken) headers[HDR_CSRF] = session.csrfToken;
+    headers.cookie = session.cookie;
   }
   if (body !== undefined) headers['content-type'] = 'application/json; charset=utf-8';
 
@@ -166,6 +151,8 @@ async function call(method, url, { body, session, raw = false } = {}) {
   } finally {
     clearTimeout(timer);
   }
+  const cookies = r.headers.getSetCookie?.() ?? [];
+  if (session && cookies.length) session.cookie = mergeCookies(session.cookie, cookies);
   if (raw) return r;
 
   const text = await r.text();
@@ -175,7 +162,7 @@ async function call(method, url, { body, session, raw = false } = {}) {
       json = JSON.parse(text);
     } catch {}
   }
-  return { status: r.status, json };
+  return { status: r.status, json, cookie: mergeCookies('', r.headers.getSetCookie?.() ?? []) };
 }
 
 /** 把上游响应体丢掉。**必须做**：不 drain 会一直占着那条连接 */
@@ -192,7 +179,7 @@ const drain = (r) => r.body?.cancel?.().catch(() => {});
  * 与「引擎坏了」完全是两回事 —— 前者要管理员去看引擎的账号，后者去看容器。
  */
 function unwrap(r, what) {
-  if (r.status >= 200 && r.status < 300) return r.json?.result ?? null;
+  if (r.status >= 200 && r.status < 300 && !r.json?.error) return r.json?.result ?? null;
   const e = r.json?.error;
   const msg = e?.message || e?.code || `HTTP ${r.status}`;
   if (r.status === 403) throw new HttpError(403, `照片引擎拒绝了「${what}」：${msg}`, 'ENGINE_FORBIDDEN');
@@ -215,7 +202,7 @@ async function engineLogin(username, password) {
     body: { loginCredential: { username, password, rememberMe: true } },
   });
   const result = r.status >= 200 && r.status < 300 ? r.json?.result : null;
-  if (!result?.sessionId) {
+  if (!result?.name || !r.cookie) {
     const e = r.json?.error;
     throw new HttpError(
       502,
@@ -224,7 +211,7 @@ async function engineLogin(username, password) {
       'ENGINE_LOGIN_FAILED',
     );
   }
-  return { sessionId: result.sessionId, csrfToken: result.csrfToken ?? null };
+  return { cookie: r.cookie };
 }
 
 /** 这个令牌在引擎侧要用哪把账号 */
@@ -282,7 +269,7 @@ async function sessionFor(identity) {
       ? { user: config.engine.adminUser, password: config.engine.adminPassword }
       : await credentialsForMember(identity.memberId);
     const s = await engineLogin(creds.user, creds.password);
-    const rec = { sessionId: s.sessionId, csrfToken: s.csrfToken, expiresAt: Date.now() + config.engine.sessionTtlMs };
+    const rec = { cookie: s.cookie, expiresAt: Date.now() + config.engine.sessionTtlMs };
     sessions.set(identity.key, rec);
     return rec;
   })();
@@ -320,14 +307,14 @@ async function provisionMember(memberId) {
     const username = rec.id;
     const password = crypto.randomBytes(24).toString('base64url');
     const admin = await sessionFor({ key: ADMIN_KEY, admin: true });
-    const r = await call('POST', api.createUser(), {
+    const r = await call('PUT', api.createUser(), {
       session: admin,
       body: {
         newUser: {
           name: username,
           password,
-          role: 'User',
-          permissions: permissionPatternsOf(users.dirsOf(memberId)),
+          role: 2,
+          ...userSettingsOf(users.dirsOf(memberId)),
         },
       },
     });
@@ -336,7 +323,7 @@ async function provisionMember(memberId) {
       throw new HttpError(
         502,
         `在照片引擎里给「${rec.name}」建账号失败（${r.status}${e?.message ? ` ${e.message}` : ''}）—— ` +
-          '引擎的用户管理接口形状未核实（见 docs/PHOTO-MANAGER-PLAN.md §九）',
+          '请确认 PiGallery2 版本为 3.8.0 且启用了账号认证',
         'ENGINE_PROVISION_FAILED',
       );
     }
@@ -371,40 +358,17 @@ async function withSession(identity, method, makeUrl, { body, raw = false } = {}
 /* ─────────────────────── 路径：第二层隔离 + 映射 ─────────────────────── */
 
 /**
- * 把客户端给的位置收进「这个令牌有权看」的范围。**这是第二层隔离**（§3.6）。
+ * 引擎模式的「有权看哪儿」入口。
  *
- * 与写路径的 `gateway()` 同一套判据（`allowedDirsOf` + `within`），但**不查第③道闸
- * （目录是否已存在）**：浏览是读，读一个还不存在的目录只该回 404，
- * 不该回「管理员还没创建存放位置」—— 那是写路径的语义，用在读上会误导。
+ * 真正的判据在 `photos-scope.js`（自研照片层也要用同一份）；这里多出来的只有一件事：
+ * **引擎没配就没有这条路**，如实回「未接入」，而不是拿自研层顶上 ——
+ * 管理员显式配了 ENGINE_URL 才说明他要的是引擎，静默换实现会让排查失去锚点。
  */
-export function resolveView(principal, virtual, { required = false } = {}) {
+export function resolveView(principal, virtual, options) {
   if (!config.engine) {
     throw new HttpError(503, '照片引擎还没有接入 —— 管理员需要在服务端配置 ENGINE_URL 后重启', 'ENGINE_NOT_CONFIGURED');
   }
-  const root = config.roots[0].virtual;
-  const allowed = allowedDirsOf(principal, root);
-  if (!allowed.length) {
-    throw new HttpError(403, '这个成员还没有被分配存储位置，请联系管理员', 'NO_DIR_ASSIGNED');
-  }
-
-  const given = virtual === undefined || virtual === null || virtual === '';
-  if (given && required) throw new HttpError(400, '缺少 path 参数', 'MISSING_PATH');
-  let v;
-  if (given) {
-    v = allowed[0]; // 不指定就是「我的默认目录」——副模式的画廊第一次进来走这条
-  } else {
-    try {
-      v = normalizeVirtual(String(virtual));
-    } catch (e) {
-      throw new HttpError(400, e.message, e.code || 'BAD_PATH');
-    }
-  }
-
-  if (!within(v, root)) throw new HttpError(403, `没有权限浏览该位置：${v}`, 'OUT_OF_ROOT');
-  if (!allowed.some((d) => within(v, d))) {
-    throw new HttpError(403, `没有权限浏览该位置：${v}`, 'OUT_OF_MEMBER_DIR');
-  }
-  return v;
+  return resolvePhotoView(principal, virtual, options);
 }
 
 /**
@@ -427,9 +391,6 @@ export function toEnginePath(virtual) {
   return v.slice(root.length);
 }
 
-/** 我们的根 → 引擎根。给「引擎里的路径」反查我们这边用（目录项拼接） */
-const joinVirtual = (virtual, name) => path.posix.join(virtual, String(name));
-
 /* ─────────────────────── 响应整形 ─────────────────────── */
 
 /**
@@ -440,55 +401,45 @@ const joinVirtual = (virtual, name) => path.posix.join(virtual, String(name));
  * 这也是「日后换 Immich，App 一行不用改」（§0.4）能成立的前提。
  */
 function shapeDir(virtual, enginePath, result) {
-  const directories = Array.isArray(result?.directories) ? result.directories : [];
-  const media = Array.isArray(result?.media) ? result.media : [];
+  const dir = result?.directory;
+  if (!dir) throw new HttpError(502, '照片引擎目录响应格式不匹配（需要 PiGallery2 3.8.0）', 'ENGINE_BAD_RESPONSE');
+  const directories = Array.isArray(dir.directories) ? dir.directories : [];
+  const media = Array.isArray(dir.media) ? dir.media : [];
   return {
     path: virtual,
     enginePath,
     directories: directories
       .map((d) => ({ name: d?.name ?? null, path: d?.name ? joinVirtual(virtual, d.name) : null }))
       .filter((d) => d.name && d.path),
-    media: media.map(shapeMedia).filter((m) => m.name),
+    media: media
+      .map((m) => shapeMedia(m, virtual, result.map))
+      // 引擎理论上只索引媒体，但它把「目录里所有文件」也列进 /search 结果的实现版本见过，
+      // 所以这里再按同一张扩展名表滤一次：两条路的相册都不该冒出 .apk / .zip
+      .filter((m) => m.name && isMediaType(m.type)),
     count: { directories: directories.length, media: media.length },
   };
 }
 
-/**
- * ★ 单张媒体的字段名**未核实**（§九）。
- *
- * `takenAt` 刻意「按可能性依次取，取不到就 null」：宁可让 App 回落到文件时间，
- * 也不要编一个假的拍摄时间 —— 那是「看起来对的错数据」，比缺数据更难发现。
- */
-const shapeMedia = (m) => ({
-  name: m?.name ?? null,
-  type: m?.type ?? null, // 引擎用 'photo' / 'video'
-  size: m?.size ?? null,
-  takenAt: m?.creationDate ?? m?.creationDateMs ?? m?.metadata?.creationDate ?? null,
-  width: m?.metadata?.size?.width ?? null,
-  height: m?.metadata?.size?.height ?? null,
-  keywords: Array.isArray(m?.metadata?.keywords) ? m.metadata.keywords : [],
-});
-
-/**
- * ★ 搜索 DTO **未核实**（§九）。§4.7 说明：PiGallery2 是目录优先，
- * **没有现成的「时间线分页」接口**，时间线要靠 search 按日期倒序分页再在客户端分组。
- * 所以这里是整条照片链上唯一一处真实多出来的工作，字段名以源码为准 —— 只改这一个函数。
- */
-function buildSearchDto({ text, enginePath, from, to, limit, offset }) {
-  const dto = {
-    type: 'media',
-    searchText: text || null,
-    searchType: text ? 'any' : null,
-    directory: enginePath,
-    maxItems: limit,
-    // 引擎按页翻，我们对外仍用 offset/limit（与文件接口一致），换算在这里
-    page: Math.floor(offset / Math.max(1, limit)),
+const shapeMedia = (m, virtual, map = {}) => {
+  const meta = m?.m ?? m?.metadata ?? {};
+  const name = m?.n ?? m?.name;
+  if (!name || /[\\/]/.test(name) || name === '.' || name === '..') return {};
+  return {
+    name, path: joinVirtual(virtual, name),
+    type: mediaTypeOf(name),
+    size: meta.s ?? meta.fileSize ?? null,
+    takenAt: meta.t != null ? meta.t * 1000 : meta.creationDate ?? null,
+    width: meta.d?.[0] ?? meta.size?.width ?? null,
+    height: meta.d?.[1] ?? meta.size?.height ?? null,
+    keywords: (meta.k ?? []).map(index => map?.keywords?.[index]).filter(Boolean),
   };
-  if (from !== undefined && from !== null) dto.minDate = from;
-  if (to !== undefined && to !== null) dto.maxDate = to;
-  // 时间线要的是「最近的先出现」，与文件列表的默认排序不同，所以显式给出
-  dto.sorting = { by: 'date', order: 'DESC' };
-  return dto;
+};
+
+function buildSearchDto({ text, enginePath, from, to }) {
+  const list = [{ type: 102, matchType: 3, value: enginePath === '/' ? '*' : enginePath.slice(1) + '/*' }];
+  if (text) list.push({ type: 100, value: text });
+  if (from != null || to != null) list.push({ type: 10, ...(from != null ? {min: from} : {}), ...(to != null ? {max: to} : {}) });
+  return { type: 1, list };
 }
 
 const intOr = (v, dflt, { min = 0, max = 100_000 } = {}) => {
@@ -518,6 +469,7 @@ export const engine = {
   /** 列目录（引擎是「目录即相册」，这就是相册列表） */
   async listDir(principal, virtual) {
     const view = resolveView(principal, virtual);
+    await assertPhotoDiskScope(principal, view);
     const enginePath = toEnginePath(view);
     const r = await withSession(identityOf(principal), 'GET', () => api.content(enginePath));
     return shapeDir(view, enginePath, unwrap(r, `列出 ${view}`));
@@ -532,8 +484,9 @@ export const engine = {
    */
   async openMedia(principal, virtual, { size } = {}) {
     const view = resolveView(principal, virtual, { required: true });
+    await assertPhotoDiskScope(principal, view);
     const enginePath = toEnginePath(view);
-    const r = await withSession(identityOf(principal), 'GET', () => api.content(enginePath, size), { raw: true });
+    const r = await withSession(identityOf(principal), 'GET', () => api.content(enginePath, size ? ({ small: 320, medium: 1080, large: 2160 })[size] : undefined), { raw: true });
     if (!r.ok) {
       // 上游的 body 必须收掉，否则这条连接一直挂着
       const text = await r.text().catch(() => '');
@@ -577,8 +530,18 @@ export const engine = {
     });
     const r = await withSession(identityOf(principal), 'GET', () => api.search(dto));
     const result = unwrap(r, '搜索照片');
-    const list = Array.isArray(result) ? result : Array.isArray(result?.media) ? result.media : [];
-    return { path: view, limit, offset, media: list.map(shapeMedia).filter((m) => m.name), count: list.length };
+    const list = result?.searchResult?.media ?? [];
+    const media = list.flatMap(m => {
+      const directory = m.directory ?? result.map?.directories?.[m.d];
+      if (!directory) return [];
+      const virtual = path.posix.join(config.roots[0].virtual, directory.path ?? '', directory.name ?? '');
+      try {
+        resolveView(principal, virtual);
+        if (!within(virtual, view)) return [];
+      } catch { return []; }
+      return [shapeMedia(m, virtual, result.map)].filter(m => m.name);
+    }).sort((a,b) => (b.takenAt ?? 0) - (a.takenAt ?? 0));
+    return { path: view, limit, offset, media: media.slice(offset,offset+limit), count: media.length };
   },
 
   async autocomplete(principal, text) {
@@ -587,7 +550,7 @@ export const engine = {
     if (!q) return { terms: [] };
     const r = await withSession(identityOf(principal), 'GET', () => api.autocomplete(q));
     const result = unwrap(r, '搜索联想');
-    const terms = Array.isArray(result) ? result.map((t) => String(t)) : [];
+    const terms = Array.isArray(result) ? result.map((t) => typeof t === 'string' ? t : t.text ?? t.value).filter(t => typeof t === 'string') : [];
     return { terms };
   },
 
@@ -602,7 +565,7 @@ export const engine = {
     if (!config.engine) return { skipped: true, reason: 'not-configured' };
     try {
       const session = await sessionFor({ key: ADMIN_KEY, admin: true });
-      const r = await call('GET', api.reindex(), { session });
+      const r = await call('POST', api.reindex(), { session, body: { soloRun: false, allowParallelRun: false, config: { indexChangesOnly: true } } });
       if (r.status >= 300) {
         console.warn(`[engine] 触发重索引返回 ${r.status}（${reason}）—— 等引擎按 cachedFolderTimeout 自动重扫`);
         return { ok: false, status: r.status };
@@ -649,7 +612,9 @@ export const engine = {
       const creds = users.engineCredsOf(memberId) ?? (await provisionMember(memberId));
       const admin = await sessionFor({ key: ADMIN_KEY, admin: true });
       const permissions = permissionPatternsOf(users.dirsOf(memberId));
-      const r = await call('PUT', api.user(creds.user), { session: admin, body: { user: { permissions } } });
+      const id = await engineUserId(creds.user, admin);
+      if (id === null) throw new Error('照片引擎中没有该成员账号');
+      const r = await call('POST', api.userSettings(id), { session: admin, body: { settings: userSettingsOf(users.dirsOf(memberId)) } });
       if (r.status < 200 || r.status >= 300) {
         const e = r.json?.error;
         throw new Error(`HTTP ${r.status}${e?.message ? ` ${e.message}` : ''}`);
@@ -674,7 +639,8 @@ export const engine = {
     if (!creds) return { skipped: true, reason: 'never-provisioned' };
     try {
       const admin = await sessionFor({ key: ADMIN_KEY, admin: true });
-      const r = await call('DELETE', api.user(creds.user), { session: admin });
+      const id = await engineUserId(creds.user, admin);
+      const r = id === null ? { status: 404 } : await call('DELETE', api.user(id), { session: admin });
       // 404 = 引擎里本来就没有，同样算删干净了（幂等）
       if (r.status >= 300 && r.status !== 404) {
         const e = r.json?.error;
@@ -741,7 +707,9 @@ export const engine = {
  * 它挡在服务启动的路上，引擎没起来时不该让启动等一整个转发超时。
  */
 export async function probeEngine() {
-  if (!config.engine) return { level: 'skipped', note: '未接入（照片层不启用）' };
+  // 没配 ENGINE_URL 不等于「没有照片层」—— 自研层（photos-native.js）就是默认形态，
+  // 所以这里报 ok 而不是 skipped，否则管理员会以为照片功能是坏的。
+  if (!config.engine) return { level: 'ok', note: '自研照片层（目录优先 · 缩略图按需生成）' };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 2000);
   try {

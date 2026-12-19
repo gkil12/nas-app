@@ -2,9 +2,10 @@ import type { NasClient } from '../api/client';
 import { NasError, describeThrown } from '../api/errors';
 import { bytesOfChunks, missingChunks } from '../shared/chunker';
 import { decideScan, type Ledger } from '../shared/ledger';
-import { computeFullHash, computeQuickFingerprint, verifyHash } from './hashing';
+import { hashForUpload, computeQuickFingerprint, verifyHash } from './hashing';
 import type { SourceAdapter, SourceFile } from './source';
 import type { RateLimiter } from '../shared/throttle';
+import { createYielder } from '../shared/yield';
 
 /**
  * 单文件上传状态机 —— 秒传、断点续传、进度上报全在这里收敛。
@@ -115,6 +116,8 @@ export interface UploadDeps {
   preferredChunkSize?: number;
   /** 单文件内的分片并发。默认 3——经验上高延迟链路的收益已经吃满 */
   chunkConcurrency?: number;
+  /** Android 原生桥每次只读取一片，允许与上一片的网络发送重叠。 */
+  serialChunkReads?: boolean;
   /** 全局带宽限速器。不传则不限速 */
   rateLimit?: RateLimiter;
   signal?: AbortSignal;
@@ -182,12 +185,8 @@ export async function uploadFile(
   let phaseDone = 0;
   let phaseTotal = file.size;
   let uploadId: string | undefined;
-  /**
-   * 已落盘分片。用数组而不是再算一次 Set——
-   * emit 要给 UI 一个**新数组**（否则 Vue 的 prop 比对认为引用没变，网格不刷新），
-   * 所以只在有内容时才 slice，空的时候复用 NO_CHUNKS。
-   */
-  let receivedList: number[] = [];
+  // 只在确认新片时更新快照，读取、发送及校验步骤复用同一个只读数组。
+  let receivedList: readonly number[] = NO_CHUNKS;
   /** 最近一次上报的 done。stepTo 要在「还没读到字节」时也能把当前步推出去 */
   let lastDone = 0;
   /** 当前正在做的那件事。见 UploadProgress.step 的注释 */
@@ -205,7 +204,7 @@ export async function uploadFile(
       sent,
       chunksDone,
       chunksTotal,
-      received: receivedList.length ? receivedList.slice() : NO_CHUNKS,
+      received: receivedList,
       phaseDone: Math.min(phaseDone, phaseTotal),
       phaseTotal,
       elapsedMs: Date.now() - startedAt,
@@ -247,8 +246,12 @@ export async function uploadFile(
   // —— 阶段 2：拿哈希。优先复用账本，避免重复读整个文件 ——
   checkAborted(signal);
   stepTo('读取首尾 64 KB 算快指纹');
-  const quick = await computeQuickFingerprint(source, current);
-  const decision = decideScan(ledger.get(current.key), { size: current.size, mtime: current.mtime, quick }, targetPath);
+  const previous = ledger.get(current.key);
+  // 新文件及元数据变化的文件必定重算完整哈希，首尾样本随它一起取。
+  let quick = previous?.sha256 && previous.size === current.size && previous.mtime === current.mtime
+    ? await computeQuickFingerprint(source, current) : '';
+  checkAborted(signal);
+  const decision = decideScan(quick ? previous : undefined, { size: current.size, mtime: current.mtime, quick }, targetPath);
 
   if (decision.action === 'skip') {
     emit(total);
@@ -266,20 +269,25 @@ export async function uploadFile(
   }
 
   let sha256 = decision.sha256;
+  let prefix: Uint8Array | undefined;
   if (!sha256) {
     phase = 'hashing';
     phaseDone = 0;
     phaseTotal = current.size;
     emit(0);
     stepTo('计算完整哈希');
-    const hashed = await computeFullHash(source, current, {
+    const hashed = await hashForUpload(source, current, {
       signal,
+      // 缓存适配器产出的字节（加密源只缓存密文），仅当前任务持有，重试重新查账本。
+      cacheBytes: 8 * 1024 * 1024,
       onProgress: (read) => {
         phaseDone = read;
         emit(0); // 读取字节 ≠ 传输完成，done 保持 0，进度由 phaseDone 表达
       },
     });
     sha256 = hashed.sha256;
+    quick = hashed.quick;
+    prefix = hashed.prefix;
     // 先落账本：即便后面上传失败，下次也不必重算这几分钟的 IO
     ledger.rememberHash(current.key, { size: current.size, mtime: current.mtime, quick }, sha256);
   }
@@ -358,21 +366,53 @@ export async function uploadFile(
   emit(done);
 
   const pending = missingChunks(chunksTotal, already);
+  const bridgeYield = deps.serialChunkReads ? createYielder(12) : null;
+  let readTail: Promise<void> = Promise.resolve();
+  function readChunk(start: number, length: number): Promise<Uint8Array> {
+    if (!bridgeYield) return source.readRange(current, { start, length });
+    const read = readTail.then(async () => {
+      await bridgeYield.maybeYield();
+      checkAborted(signal);
+      return source.readRange(current, { start, length });
+    });
+    // 不把网络请求串入读取链。失败交给 runLimited 处理。
+    readTail = read.then(() => undefined, () => undefined);
+    return read;
+  }
   await runLimited(
     pending,
-    deps.chunkConcurrency ?? 3,
+    bridgeYield && chunkSize > DEFAULT_CHUNK ? 1 : deps.chunkConcurrency ?? 3,
     async (index) => {
       checkAborted(signal);
       const start = index * chunkSize;
       const length = Math.min(chunkSize, current.size - start);
       stepTo(`读取第 ${index + 1} / ${chunksTotal || 1} 片`);
-      const buf = await source.readRange(current, { start, length });
-      if (buf.length !== length) {
-        throw NasError.local(
-          'SHORT_READ',
-          `读取分片 ${index} 字节数不符：期望 ${length}，实得 ${buf.length}`,
-        );
+      // 按索引递增派发，先取本片可复用的部分，再释放后续分片用不到的前缀。
+      const cached = prefix && start < prefix.length ? prefix.subarray(start, start + length) : undefined;
+      if (prefix && start + length >= prefix.length) prefix = undefined;
+      let buf: Uint8Array;
+      if (cached?.length === length) {
+        buf = cached;
+      } else {
+        const offset = cached?.length ?? 0;
+        const rest = await readChunk(start + offset, length - offset);
+        checkAborted(signal);
+        if (rest.length !== length - offset) {
+          throw NasError.local(
+            'SHORT_READ',
+            `读取分片 ${index} 字节数不符：期望 ${length}，实得 ${offset + rest.length}`,
+          );
+        }
+        // 仅跨缓存边界的这一片需要拼接，先检查补读长度，避免零填充掩盖短读。
+        if (cached) {
+          buf = new Uint8Array(length);
+          buf.set(cached);
+          buf.set(rest, offset);
+        } else {
+          buf = rest;
+        }
       }
+      checkAborted(signal);
       stepTo(`上传第 ${index + 1} / ${chunksTotal || 1} 片`);
       // 全局带宽限速：把总上行速率压到设置上限，别挤占家人上网。
       // reserve 是同步的 token bucket，跨并发安全；等待只挡发送，不挡读取。
@@ -381,12 +421,13 @@ export async function uploadFile(
         const wait = limiter.reserve(buf.length);
         if (wait > 0) await new Promise<void>((r) => setTimeout(r, wait));
       }
+      checkAborted(signal);
       await client.putChunk(taskUploadId, index, buf, signal);
       sent += length;
       done += length;
       phaseDone = done;
       chunksDone += 1;
-      receivedList.push(index);
+      if (onProgress) receivedList = receivedList.concat(index);
       emit(done);
     },
     signal,

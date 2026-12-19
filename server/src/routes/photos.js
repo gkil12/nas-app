@@ -1,6 +1,6 @@
 import { HttpError, json } from '../http.js';
 import { requireRoot } from '../auth.js';
-import { engine } from '../engine.js';
+import { photos } from '../photos.js';
 
 /**
  * 照片代理接口（App → 我们 → PiGallery2）。见 docs/PHOTO-MANAGER-PLAN.md §3.2 / §4.6。
@@ -61,19 +61,29 @@ export function register(router) {
    * 副模式据此决定要不要显示「NAS 归档」入口；引擎地址与凭据都与设备端无关。
    */
   router.add('GET', '/api/v1/photos/status', async (req, res) => {
-    json(res, 200, { ok: true, ...engine.info() });
+    json(res, 200, { ok: true, ...photos.info() });
   });
 
-  /** 列目录 / 相册。不传 path = 「我的默认目录」，副模式画廊第一次进来走这条 */
+  /**
+   * 列目录 / 相册。不传 path = 「我的默认目录」，副模式画廊第一次进来走这条。
+   *
+   * `deep=1`：连子目录一起数。相册卡要说「这个相册有几张」，而备份默认按「年/月」
+   * 分层（`resolveSubdir` 的 date 规则），只数一层永远是 0 张 —— 平板真机上撞到过。
+   * 引擎模式没有这个开关，多传的参数会被忽略（两套实现共用同一份契约，见 photos.js）。
+   */
   router.add('GET', '/api/v1/photos/dir', async (req, res, p, ctx) => {
-    json(res, 200, { ok: true, ...(await engine.listDir(ctx.principal, ctx.query.get('path'))) });
+    const deep = ['1', 'true', 'yes'].includes(String(ctx.query.get('deep') ?? '').toLowerCase());
+    json(res, 200, {
+      ok: true,
+      ...(await photos.listDir(ctx.principal, ctx.query.get('path'), { deep })),
+    });
   });
 
   /** 缩略图。原头号缺口（服务端零依赖 = 无图像解码），由引擎补上（§4.6） */
   router.add('GET', '/api/v1/photos/thumb', async (req, res, p, ctx) => {
     const path = ctx.query.get('path');
     if (!path) throw new HttpError(400, '缺少 path 参数', 'MISSING_PATH');
-    const media = await engine.openMedia(ctx.principal, path, { size: cleanSize(ctx.query.get('size')) });
+    const media = await photos.openMedia(ctx.principal, path, { size: cleanSize(ctx.query.get('size')) });
     pipeMedia(res, media, { cacheSeconds: 86400 });
   });
 
@@ -81,7 +91,7 @@ export function register(router) {
   router.add('GET', '/api/v1/photos/original', async (req, res, p, ctx) => {
     const path = ctx.query.get('path');
     if (!path) throw new HttpError(400, '缺少 path 参数', 'MISSING_PATH');
-    const media = await engine.openMedia(ctx.principal, path, {});
+    const media = await photos.openMedia(ctx.principal, path, {});
     pipeMedia(res, media, { cacheSeconds: 0 });
   });
 
@@ -93,7 +103,7 @@ export function register(router) {
     const to = num('to');
     json(res, 200, {
       ok: true,
-      ...(await engine.search(ctx.principal, {
+      ...(await photos.search(ctx.principal, {
         text: q.get('text') || '',
         path: q.get('path') || undefined,
         from: Number.isFinite(from) ? from : undefined,
@@ -106,7 +116,7 @@ export function register(router) {
 
   /** 搜索联想 */
   router.add('GET', '/api/v1/photos/autocomplete', async (req, res, p, ctx) => {
-    json(res, 200, { ok: true, ...(await engine.autocomplete(ctx.principal, ctx.query.get('text'))) });
+    json(res, 200, { ok: true, ...(await photos.autocomplete(ctx.principal, ctx.query.get('text'))) });
   });
 
   /**
@@ -118,6 +128,6 @@ export function register(router) {
    */
   router.add('GET', '/api/v1/photos/engine', async (req, res, p, ctx) => {
     requireRoot(ctx);
-    json(res, 200, { ok: true, ...(await engine.reconcile()) });
+    json(res, 200, { ok: true, ...(await photos.reconcile()) });
   });
 }

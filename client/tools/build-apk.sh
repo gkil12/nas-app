@@ -249,7 +249,8 @@ while kill -0 "$PACK_PID" 2>/dev/null; do
   fi
 done
 
-wait "$PACK_PID" || true
+PACK_EXIT=0
+wait "$PACK_PID" || PACK_EXIT=$?
 cat "$PACK_LOG"
 
 if grep -q "已被取消" "$PACK_LOG"; then
@@ -260,4 +261,6 @@ if grep -q "已被取消" "$PACK_LOG"; then
 fi
 
 echo
-echo "打包成功后 APK 下载链接会打印在上面，同时落到项目目录下的 unpackage/release/apk/"
+# CLI 在云端拒绝时也可能退出 0；必须收到本次日志中的下载链接才能报成功。
+"${NODE_BIN:-node}" tools/check-pack-result.mjs "$PACK_LOG" "$PACK_EXIT"
+echo "云打包已完成，请使用上面的 APK 下载链接。完整日志：$PACK_LOG"

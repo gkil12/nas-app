@@ -26,8 +26,16 @@ export const PAIR_SCHEME = 'nassync://pair';
 /** 邀请二维码的 scheme。格式：nassync://join?u=..&w=..&c=..&m=.. */
 export const JOIN_SCHEME = 'nassync://join';
 
+/** 邀请码里的附加接入线路（与 connection.ConnectionRoute 同形，只带最少的 kind/url） */
+export const INVITE_ROUTE_KINDS = ['ipv6', 'p2p', 'tailscale', 'cloudflare', 'relay'] as const;
+export type InviteRouteKind = (typeof INVITE_ROUTE_KINDS)[number];
+export interface InviteRoute {
+  kind: InviteRouteKind;
+  url: string;
+}
+
 export interface PairPayload {
-  /** 内网地址，必填。例如 http://192.168.88.189:8686 */
+  /** 内网地址，必填。例如 http://192.0.2.10:8686 */
   lanUrl: string;
   /** 公网地址，可空。 */
   wanUrl: string;
@@ -37,7 +45,7 @@ export interface PairPayload {
 
 /** 邀请二维码的内容。注意这里**没有令牌** —— 只有一张一次性的票 */
 export interface InvitePayload {
-  /** 内网地址，必填 */
+  /** 内网、公网至少填一项 */
   lanUrl: string;
   /** 公网地址，可空 */
   wanUrl: string;
@@ -49,6 +57,8 @@ export interface InvitePayload {
    * 一个能靠二维码文本改写归属的实现，等于把权限交给了改二维码的人。
    */
   member: string;
+  /** 可选：邀请人当前档案里的进阶接入线路（IPv6 / P2P / Tailscale / Cloudflare / 中转） */
+  routes?: InviteRoute[];
 }
 
 /**
@@ -170,23 +180,41 @@ export function groupInviteCode(raw: string): string {
 export function encodeInvitePayload(p: InvitePayload): string {
   const parts = [`u=${encodeURIComponent(p.lanUrl)}`];
   if (p.wanUrl) parts.push(`w=${encodeURIComponent(p.wanUrl)}`);
+  const routes = (p.routes ?? [])
+    .filter((r) => r && typeof r.url === 'string' && r.url.trim())
+    .map((r) => ({ k: r.kind, u: r.url.trim() }));
+  if (routes.length) parts.push(`r=${encodeURIComponent(JSON.stringify(routes))}`);
   parts.push(`c=${encodeURIComponent(p.code)}`);
   if (p.member) parts.push(`m=${encodeURIComponent(p.member)}`);
   return `${JOIN_SCHEME}?${parts.join('&')}`;
 }
 
 /**
- * 还原邀请二维码。缺 `code` 或 `lanUrl` 一律返回 null ——
+ * 还原邀请二维码。缺 `code` 或两个地址都为空时返回 null ——
  * 没有码就换不出令牌，那种码扫了也只让用户白跑一趟。
  * `member` 缺失是允许的（只是少一句「你要加入的是『小姨』」）。
  */
 export function decodeInvitePayload(text: string): InvitePayload | null {
   const out = parseQuery(JOIN_SCHEME, text);
   if (!out) return null;
-  const lanUrl = out['u'];
+  const lanUrl = (out['u'] ?? '').trim();
+  const wanUrl = (out['w'] ?? '').trim();
   const code = normalizeInviteCode(out['c'] ?? '');
-  if (!lanUrl || !code) return null;
-  return { lanUrl, wanUrl: out['w'] ?? '', code, member: out['m'] ?? '' };
+  if ((!lanUrl && !wanUrl) || !code) return null;
+  let routes: InviteRoute[] | undefined;
+  if (out['r']) {
+    try {
+      const parsed = JSON.parse(out['r']);
+      if (Array.isArray(parsed) && parsed.length <= 32) {
+        routes = parsed
+          .map((item) => ({ kind: String(item?.k ?? item?.kind ?? ''), url: String(item?.u ?? item?.url ?? '').trim() }))
+          .filter((r): r is InviteRoute => (INVITE_ROUTE_KINDS as readonly string[]).includes(r.kind) && /^https?:\/\//i.test(r.url));
+      }
+    } catch {
+      return null;
+    }
+  }
+  return { lanUrl, wanUrl, code, member: out['m'] ?? '', ...(routes && routes.length ? { routes } : {}) };
 }
 
 /** 扫到的这段文本是什么？调用方据此决定走哪条路 */

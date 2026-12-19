@@ -4,7 +4,7 @@ import { NasClient } from '../api/client';
 import { NasError } from '../api/errors';
 import { createFetchAdapter } from '../api/http';
 import { createUniAdapter } from '../platform/uni-http';
-import { MODE_LABEL, resolveConnection, type AddressMode, type ProbeOutcome } from '../core/connection';
+import { MODE_LABEL, createLinkLayer, linkLayerCapabilities, mergeAdvertisedRoutes, profileAddresses, type AddressMode, type ConnectionRoute, type LinkLayerCapabilities, type ProbeOutcome } from '../core/linkLayer';
 import { useSettingsStore } from './settings';
 import type { PingResponse } from '../api/types';
 
@@ -29,6 +29,11 @@ export const useConnectionStore = defineStore('connection', () => {
   const message = ref('');
   /** 具体的错误对象，设置页的「诊断」区用它展示 code 与原始响应 */
   const lastError = shallowRef<NasError | null>(null);
+  let connectPromise: Promise<boolean> | null = null;
+  let connectingProfile = '';
+  let connectionGeneration = 0;
+  let boundProfile = '';
+  let boundClient: NasClient | null = null;
 
   const online = computed(() => status.value === 'online');
   const modeLabel = computed(() => (mode.value ? MODE_LABEL[mode.value] : '未连接'));
@@ -36,6 +41,8 @@ export const useConnectionStore = defineStore('connection', () => {
   const wanProbe = computed(() => probes.value.find((p) => p.mode === 'wan'));
   const roots = computed(() => ping.value?.roots ?? []);
   const serverChunkSize = computed(() => ping.value?.chunkSize ?? 4 * 1024 * 1024);
+  /** /ping access 通告的链接层能力：内建中转 / P2P 信令（旧服务端没有则是空能力） */
+  const linkCapabilities = ref<LinkLayerCapabilities | null>(null);
 
   /** 根据平台选适配器：App 必须用 uni.request，H5 用 fetch */
   function makeAdapter() {
@@ -63,20 +70,53 @@ export const useConnectionStore = defineStore('connection', () => {
     }
   }
 
+  function profileKey(): string {
+    const p = settings.profile;
+    return p ? JSON.stringify([p.id, p.lanUrl, p.wanUrl, p.token, p.preferred, p.routes ?? []]) : '';
+  }
+
+  /** 相同档案共用本轮探测；切换档案或断开后旧结果不能回写。 */
+  function connect(background = false): Promise<boolean> {
+    const key = profileKey();
+    if (connectPromise && connectingProfile === key) return connectPromise;
+    connectingProfile = key;
+    const generation = ++connectionGeneration;
+    let pending: Promise<boolean>;
+    pending = performConnect(generation, key, background).finally(() => {
+      if (connectPromise === pending) connectPromise = null;
+    });
+    connectPromise = pending;
+    return pending;
+  }
+
   /** 主动连接（连接向导点「测试并保存」时调用） */
-  async function connect(): Promise<boolean> {
+  async function performConnect(generation: number, key: string, background: boolean): Promise<boolean> {
     const profile = settings.profile;
+    let keyNow = key;
     if (!profile) {
       status.value = 'idle';
       message.value = '还没有配置 NAS';
       return false;
     }
-    status.value = 'connecting';
-    message.value = '正在探测内网与外网地址…';
+    if (!background || !online.value || key !== boundProfile) {
+      status.value = 'connecting';
+      message.value = '正在找家里的存储…';
+    }
     try {
-      const resolved = await resolveConnection(profile, makeAdapter());
-      client.value = resolved.client;
+      const resolved = await createLinkLayer(makeAdapter()).resolve(profile, {
+        fastSelect: true,
+        onProbesComplete(results) {
+          if (generation === connectionGeneration && profileKey() === keyNow) probes.value = results;
+        },
+      });
+      if (generation !== connectionGeneration || profileKey() !== key) return false;
+      // 队列会长期持有 client，同档案换线时原地切换，跨账号绝不复用。
+      if (boundClient && boundProfile === key) boundClient.switchRoute(resolved.url);
+      else boundClient = resolved.client;
+      boundProfile = key;
+      client.value = boundClient;
       ping.value = resolved.ping;
+      linkCapabilities.value = linkLayerCapabilities(resolved.ping.access);
       mode.value = resolved.mode;
       activeUrl.value = resolved.url;
       latencyMs.value = resolved.latencyMs;
@@ -84,15 +124,27 @@ export const useConnectionStore = defineStore('connection', () => {
       status.value = 'online';
       message.value = `${resolved.ping.service} ${resolved.ping.version} · ${MODE_LABEL[resolved.mode]} ${resolved.latencyMs} ms`;
 
-      // 记住可用地址，下次冷启动先试它，省一次探测往返
-      if (profile.lastGoodUrl !== resolved.url) {
-        settings.updateProfile({ ...profile, lastGoodUrl: resolved.url });
+      // 供关联服务读取，不影响下次自动选线。
+      // 同时采用服务端 /ping access 里声明的接入线路：运维登记一次，App 下次自动带上。
+      const current = settings.profile;
+      if (current) {
+        const merged = mergeAdvertisedRoutes(current.routes, resolved.ping.access);
+        if (merged.added > 0) {
+          settings.updateProfile({ ...current, lastGoodUrl: resolved.url, routes: merged.routes });
+          keyNow = profileKey();
+          boundProfile = keyNow;
+        } else if (current.lastGoodUrl !== resolved.url) {
+          settings.updateProfile({ ...current, lastGoodUrl: resolved.url });
+        }
       }
       return true;
     } catch (e) {
+      if (generation !== connectionGeneration || profileKey() !== key) return false;
       applyError(e);
+      probes.value = [];
       client.value = null;
       ping.value = null;
+      linkCapabilities.value = null;
       mode.value = null;
       activeUrl.value = '';
       return false;
@@ -106,19 +158,30 @@ export const useConnectionStore = defineStore('connection', () => {
   }
 
   /** 回到前台或网络变化时重判：可能已从内网切到 4G */
-  async function revalidate(): Promise<void> {
+  async function revalidate(networkChanged = false): Promise<void> {
     if (!settings.hasProfile) return;
-    // 已经在线时只做轻量 ping 校验，避免每次切前台都全量重探
-    if (status.value === 'online' && client.value) {
-      try {
-        const fresh = await client.value.ping(4000);
-        ping.value = fresh;
-        return;
-      } catch {
-        // 旧地址失效了（比如从家出门了），走完整重探
-      }
+    // 切网时旧网络的探测可能还在等待超时。等它结束再补测，避免丢失最后一次事件。
+    if (networkChanged && connectPromise) {
+      const generation = connectionGeneration;
+      await connectPromise;
+      if (generation !== connectionGeneration) return;
     }
-    await connect();
+    // 网络刚切换时可能尚未取得路由。在线连接复检失败后补试一次，
+    // 若中途断开或更换档案，则不能由旧任务触发重连。
+    const wasOnline = online.value;
+    const key = profileKey();
+    const pending = connect(true);
+    const generation = connectionGeneration;
+    if (!(await pending) && wasOnline && generation === connectionGeneration && profileKey() === key) {
+      await connect(true);
+    }
+  }
+
+  function inviteAddresses() {
+    const profile = settings.profile;
+    if (!profile || !online.value || boundProfile !== profileKey()) return null;
+    const routes = (profile.routes ?? []).map((r) => ({ kind: r.kind, url: r.url }));
+    return routes.length ? { ...profileAddresses(profile), routes } : profileAddresses(profile);
   }
 
   /** 连接向导的「测试连接」用：只探测，不写入档案 */
@@ -126,16 +189,18 @@ export const useConnectionStore = defineStore('connection', () => {
     lanUrl: string,
     wanUrl: string,
     token: string,
-  ): Promise<{ ok: boolean; message: string; ping?: PingResponse }> {
+    routes?: ConnectionRoute[],
+  ): Promise<{ ok: boolean; message: string; ping?: PingResponse; probes?: ProbeOutcome[]; linkCapabilities?: LinkLayerCapabilities }> {
     try {
-      const resolved = await resolveConnection(
-        { id: 'probe', name: 'probe', lanUrl, wanUrl, token },
-        makeAdapter(),
+      const resolved = await createLinkLayer(makeAdapter()).resolve(
+        { id: 'probe', name: 'probe', lanUrl, wanUrl, token, routes },
       );
       return {
         ok: true,
         message: `${resolved.ping.service} ${resolved.ping.version} · ${MODE_LABEL[resolved.mode]} ${resolved.latencyMs} ms · ${resolved.ping.roots.length} 个可写根目录`,
         ping: resolved.ping,
+        probes: resolved.probes,
+        linkCapabilities: linkLayerCapabilities(resolved.ping.access),
       };
     } catch (e) {
       return { ok: false, message: e instanceof Error ? e.message : String(e) };
@@ -143,8 +208,14 @@ export const useConnectionStore = defineStore('connection', () => {
   }
 
   function disconnect(): void {
+    connectionGeneration++;
+    connectPromise = null;
+    connectingProfile = '';
+    boundClient = null;
+    boundProfile = '';
     client.value = null;
     ping.value = null;
+    linkCapabilities.value = null;
     mode.value = null;
     activeUrl.value = '';
     probes.value = [];
@@ -167,6 +238,11 @@ export const useConnectionStore = defineStore('connection', () => {
     return new NasClient({ baseUrl: activeUrl.value, token, http: makeAdapter() });
   }
 
+  /** 供同一 NAS 上的独立服务复用平台 HTTP 适配器，不复用 NAS 认证令牌 */
+  function httpAdapter() {
+    return makeAdapter();
+  }
+
   return {
     client,
     ping,
@@ -183,12 +259,15 @@ export const useConnectionStore = defineStore('connection', () => {
     wanProbe,
     roots,
     serverChunkSize,
+    linkCapabilities,
     restore,
     connect,
     tryAutoConnect,
     revalidate,
     testAddress,
+    inviteAddresses,
     disconnect,
     withToken,
+    httpAdapter,
   };
 });

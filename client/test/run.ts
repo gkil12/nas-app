@@ -40,6 +40,7 @@ import {
 import {
   describeRunning,
   formatBytes,
+  formatClock,
   formatCount,
   formatDuration,
   formatEta,
@@ -66,6 +67,7 @@ import {
   iosDataToUint8,
   javaByteArray,
   javaBytesToUint8,
+  javaBytesToUint8Async,
   looksLikeZeroFill,
   readChannelRange,
   readStreamRange,
@@ -92,6 +94,13 @@ import {
   extensionOf,
   groupByCategory,
 } from '../src/shared/filetype';
+import {
+  kindCounts as mediaCounts,
+  kindDetail,
+  kindLabel,
+  kindOf as mediaKindOf,
+  titleOf,
+} from '../src/shared/mediaKind';
 import { backoffDelay, classify, MAX_AUTO_RETRY, RESTART_RETRY_BUDGET } from '../src/shared/retry';
 import { createRateLimiter } from '../src/shared/throttle';
 import { Ledger, decideScan, isUnchanged } from '../src/shared/ledger';
@@ -146,10 +155,14 @@ import {
 import { gcmDecrypt, gcmEncrypt } from '../src/shared/aes';
 import { DIR_KEY_PREFIX, dirKeyOf, isDirKey, parseDirKey } from '../src/shared/dirkey';
 import { BLOB_KEY_PREFIX, isBlobKey } from '../src/platform/uni-source';
+import { canSave, downloadUrl, saveToDevice } from '../src/platform/save';
 import { bytesToBase64, bytesToDataUrl } from '../src/shared/base64';
 import { ThumbCache, thumbDataUrl } from '../src/shared/thumbcache';
 import type { ThumbnailBytes } from '../src/platform/thumbnail';
 import { buildTimeline, flattenTimeline, monthSections } from '../src/shared/timeline';
+import { GuestInboxClient, guestShareOrigin } from '../src/api/guestInbox';
+import { mainTabs } from '../src/shared/mainTabs';
+import { normalizeUiTheme, UI_PALETTES } from '../src/shared/uiTheme';
 import {
   NO_CACHE,
   buildInitialConfig,
@@ -217,11 +230,13 @@ import {
   MEDIA_IMAGES_URI,
   MediaScanner,
   assetContentUris,
+  createMediaSource,
   extractAndroidRow,
   isZeroFillAtStart,
   lookupLibraryAsset,
   mediaSourceFileOf,
   resolveExternalMediaUri,
+  slicePage,
   type NativeMediaBridge,
 } from '../src/platform/native-media';
 import {
@@ -265,12 +280,24 @@ import {
   summarizeMatches,
   unmatchedAlbums,
 } from '../src/shared/familyTargets';
-import { resolveConnection } from '../src/core/connection';
+import { resolveConnection } from '../src/core/linkLayer';
+import { compareVersions, isNewerRelease, parseGithubRelease } from '../src/shared/appUpdate';
+import { READY_TIMEOUT_MS, createReadyGate, startupGate } from '../src/core/ready';
 import { uploadFile } from '../src/core/uploader';
 import { STALL_ALERT_MS, TransferQueue, stalledMsOf, type TaskItem } from '../src/core/queue';
 import type { SourceFile } from '../src/core/source';
 
 const t = new Runner();
+
+t.section('GitHub Release 应用更新解析');
+const updateRelease = parseGithubRelease({
+  tag_name: 'v1.0.46', name: 'NAS 同步 1.0.46', body: '修复体验', published_at: '2026-12-18T10:00:00Z',
+  assets: [{ name: 'NAS-1.0.46.apk', browser_download_url: 'https://github.com/gkil12/nas-app/releases/download/v1.0.46/NAS-1.0.46.apk', size: 1234 }],
+});
+t.check('从 Release 中提取 APK、版本、说明与体积', Boolean(updateRelease && updateRelease.apkName === 'NAS-1.0.46.apk' && updateRelease.version === '1.0.46' && updateRelease.apkSize === 1234 && updateRelease.notes === '修复体验'));
+t.check('稳定版优先级比较支持 v 前缀与缺省 patch', compareVersions('1.2', 'v1.2.1') < 0 && compareVersions('1.10.0', '1.9.9') > 0 && compareVersions('1.2.0', 'v1.2') === 0);
+t.check('只把高于当前版本的 release 视为更新', Boolean(updateRelease && isNewerRelease('1.0.45', updateRelease) && !isNewerRelease('1.0.46', updateRelease)));
+t.check('忽略 prerelease 与无 APK 的 release', parseGithubRelease({ tag_name: 'v1.0.99', prerelease: true, assets: [] }) === null && parseGithubRelease({ tag_name: 'v1.0.99', assets: [] }) === null);
 
 // ════════════════════════════════════════════════════════════
 // 一、纯逻辑单测
@@ -380,6 +407,16 @@ function testHuman(): void {
   t.eq('分秒', formatDuration(90), '1 分 30 秒');
   t.eq('整小时', formatDuration(3600), '1 小时');
   t.eq('天', formatDuration(86400), '1 天');
+
+  // 播放器时间轴：等宽数字、不足一分钟也要有秒位的 0
+  t.eq('0 秒写成 0:00', formatClock(0), '0:00');
+  t.eq('个位秒补零', formatClock(7), '0:07');
+  t.eq('分秒', formatClock(67), '1:07');
+  t.eq('跨过 10 分钟不丢位', formatClock(605), '10:05');
+  t.eq('满一小时带小时位', formatClock(3725), '1:02:05');
+  t.eq('小时位下的分钟补零', formatClock(3600), '1:00:00');
+  t.eq('负数与 NaN 都给 0:00，不吐 NaN:NaN', `${formatClock(-3)}/${formatClock(Number.NaN)}`, '0:00/0:00');
+  t.eq('★ 小数秒向下取整（不四舍五入到下一秒）', formatClock(59.9), '0:59');
   t.eq('未知速率不瞎猜 ETA', formatEta(1000, 0), '—');
   t.eq('已无剩余', formatEta(0, 100), '即将完成');
 
@@ -572,7 +609,6 @@ function testNameTemplate(ctx: PlanContext): void {
 
 function testFileType(): void {
   t.section('文件类型归类');
-
   t.eq('pdf → 文档', categoryOf('年报.pdf'), '文档');
   t.eq('大小写不敏感', categoryOf('REPORT.PDF'), '文档');
   t.eq('docx → 文档', categoryOf('合同 v2.docx'), '文档');
@@ -607,6 +643,158 @@ function testFileType(): void {
     const ids = categoryIds();
     return ids.length === FILE_CATEGORIES.length && new Set(ids).size === ids.length && ids.every((s) => s.length > 0);
   })());
+}
+
+/**
+ * 展示分类（媒体三段 + 文件库筛选）与落点分类是两套，不能混。
+ * 这段测试盯的是**图片不在 filetype 的类别里**这件事：
+ * 一旦有人为了省事把 IMAGE 塞进 FILE_CATEGORIES，落点表会多出一行，
+ * 老用户的 TargetMap 会突然缺一个 sourceId。这里把两套的边界钉死。
+ */
+function testMediaKind(): void {
+  t.section('媒体 / 文件展示分类');
+
+  t.eq('HEIC 是照片', mediaKindOf('IMG_4821.HEIC'), 'photo');
+  t.eq('jpg 是照片', mediaKindOf('合影.jpg'), 'photo');
+  t.eq('MOV 是视频（大小写不敏感）', mediaKindOf('海边落日.MOV'), 'video');
+  t.eq('flac 是音乐', mediaKindOf('夜航.flac'), 'audio');
+  t.eq('m4a 是音乐', mediaKindOf('录音.m4a'), 'audio');
+  t.eq('pdf 是文档', mediaKindOf('项目合同.pdf'), 'doc');
+  t.eq('zip 归到其他（压缩包不是一类展示形态）', mediaKindOf('归档.zip'), 'other');
+  t.eq('没有扩展名 → other', mediaKindOf('README'), 'other');
+  t.eq('前导点文件 → other', mediaKindOf('.gitignore'), 'other');
+  t.eq('文件名里带点仍然按最后一段判', mediaKindOf('2026.10.08 报告.pdf'), 'doc');
+  t.eq('★ 图片不属于 filetype 的落点分类', categoryOf('合影.jpg'), '其他');
+
+  t.eq('计数：一张照片', mediaCounts(['a.jpg']).photo, 1);
+  t.eq('计数：三类各一条', (() => {
+    const c = mediaCounts(['a.jpg', 'b.mp4', 'c.mp3', 'd.pdf']);
+    return `${c.photo}/${c.video}/${c.audio}/${c.doc}`;
+  })(), '1/1/1/1');
+  t.eq('中文名', kindLabel('audio'), '音乐');
+  t.eq('细分标签给扩展名与大类', kindDetail('夜航.FLAC'), 'FLAC · 音乐');
+  t.eq('无扩展名时不给空字符串', kindDetail('README'), '无扩展名');
+  t.eq('曲名去掉扩展名', titleOf('夜航.flac'), '夜航');
+  t.eq('带点的曲名只去最后一段', titleOf('2026.10.08 现场.mp3'), '2026.10.08 现场');
+}
+
+type FakeDownloadOpts = {
+  url: string;
+  timeout?: number;
+  success?: (res: { statusCode?: number; tempFilePath: string }) => void;
+  fail?: (err: unknown) => void;
+};
+type FakeAlbumOpts = { filePath: string; success?: () => void; fail?: (err: unknown) => void };
+
+async function testSave(): Promise<void> {
+  t.section('保存到手机（跨端能力探测）');
+
+  t.eq('直链挂上下载语义', downloadUrl('/api/v1/media/open?t=a&s=b'), '/api/v1/media/open?t=a&s=b&dl=1');
+  t.eq('没有查询串时用 ?', downloadUrl('/api/v1/media/open'), '/api/v1/media/open?dl=1');
+  t.eq('已经带了就不再叠一层', downloadUrl('/api/v1/media/open?dl=1'), '/api/v1/media/open?dl=1');
+  t.eq('参数插在 hash 之前', downloadUrl('/x?a=1#t'), '/x?a=1&dl=1#t');
+  t.eq('空串原样返回（别拼出个孤儿 ?）', downloadUrl(''), '');
+
+  // Node 里既没有 document 也没有 uni —— 正是「内核在测试里跑」的常态。
+  // 这里必须明确失败：静默返回成功，就等于在两端的夹缝里假装自己能用。
+  t.check('Node 环境没有保存能力', !canSave('photo'));
+  const none = await saveToDevice({ url: '/api/v1/media/open?t=a&s=b', name: 'a.jpg', kind: 'photo' });
+  t.check('没有能力时明确失败', !none.ok && none.via === 'none' && Boolean(none.message), none.message);
+
+  // —— 假 uni：形状照 App 端真实回调抄（成功给 statusCode + tempFilePath，失败给 errMsg）——
+  const calls: string[] = [];
+  let seenUrl = '';
+  let seenFile = '';
+  let status = 200;
+  let albumErr = '';
+  // 用对象属性而不是局部变量接进度回调：`let cb = null` 之后只在闭包里赋值，
+  // 外层就再也「调不到」它了（TS 控制流分析把它收窄成 never，运行期反而是好的 ——
+  // 正是那份 MEMORY 里说的「测试全绿、静态才红」）。
+  const box: { progress?: (o: { progress: number }) => void } = {};
+  let progressed = -1;
+
+  const fakeUni = {
+    downloadFile(o: FakeDownloadOpts) {
+      calls.push('downloadFile');
+      seenUrl = o.url;
+      o.success?.({ statusCode: status, tempFilePath: '/tmp/download.jpg' });
+      return {
+        onProgressUpdate(cb: (x: { progress: number }) => void) {
+          box.progress = cb;
+        },
+      };
+    },
+    saveImageToPhotosAlbum(o: FakeAlbumOpts) {
+      calls.push('saveImage');
+      seenFile = o.filePath;
+      if (albumErr) o.fail?.({ errMsg: albumErr });
+      else o.success?.();
+    },
+    saveVideoToPhotosAlbum(o: FakeAlbumOpts) {
+      calls.push('saveVideo');
+      seenFile = o.filePath;
+      o.success?.();
+    },
+    // App 端判定看 uniPlatform，不看 document：uni-app 的 App-vue 页面跑在
+    // WebView 里，逻辑层同样有 document。少了这一条，App 会被当成浏览器，
+    // 「保存」就去点 <a download>，用户看到的是「点了没反应」。
+    getSystemInfoSync: () => ({ uniPlatform: 'app' }),
+  };
+
+  (globalThis as unknown as { uni?: unknown }).uni = fakeUni;
+  try {
+    t.check('App 端图片有保存能力', canSave('photo'));
+    t.check('App 端视频有保存能力', canSave('video'));
+    // 这两类没有相册可放，也不该出现按钮 —— 让人点了才被拒是二次伤害
+    t.check('App 端音乐没有保存能力', !canSave('audio'));
+    t.check('App 端文档没有保存能力', !canSave('doc'));
+
+    const img = await saveToDevice({
+      url: '/api/v1/media/open?t=a&s=b',
+      name: 'IMG_4821.jpg',
+      kind: 'photo',
+      onProgress: (got, total) => {
+        progressed = total > 0 ? Math.round((got / total) * 100) : 0;
+      },
+    });
+    t.check('图片存进相册', img.ok && img.via === 'album', img.message);
+    t.eq('下载走的是带 dl 的直链', seenUrl, '/api/v1/media/open?t=a&s=b&dl=1');
+    t.eq('下载后交给相册', calls.join(','), 'downloadFile,saveImage');
+    t.eq('相册拿到的是临时文件', seenFile, '/tmp/download.jpg');
+    box.progress?.({ progress: 42 });
+    t.eq('进度回调被接上线', progressed, 42);
+
+    calls.length = 0;
+    const vid = await saveToDevice({ url: '/api/v1/media/open?t=a&s=b', name: '夜航.mp4', kind: 'video' });
+    t.check('视频存进相册', vid.ok && vid.via === 'album', vid.message);
+    t.eq('视频用的是 saveVideo，不是 saveImage', calls.join(','), 'downloadFile,saveVideo');
+
+    // 4xx 时 uni 也会给一个 tempFilePath，里面是错误 JSON。
+    // 不判状态码就会把那段 JSON 当照片存进相册 —— 而且一路「成功」。
+    calls.length = 0;
+    status = 404;
+    const bad = await saveToDevice({ url: '/u', name: 'a.jpg', kind: 'photo' });
+    t.check('下载 4xx 不许当成功', !bad.ok && bad.message.includes('404'), bad.message);
+    t.check('失败时不去碰相册', !calls.includes('saveImage'), calls.join(','));
+
+    // 权限被拒与「文件坏了」是两件事，处置完全不同（去设置 vs 换文件）
+    calls.length = 0;
+    status = 200;
+    albumErr = 'saveImageToPhotosAlbum:fail auth deny';
+    const denied = await saveToDevice({ url: '/u', name: 'a.jpg', kind: 'photo' });
+    t.check('相册权限被拒说权限，不说「保存失败」', !denied.ok && denied.message.includes('权限'), denied.message);
+
+    // 最关键的一条：不能假装。没下载、没写入，就必须说「这里做不到」。
+    calls.length = 0;
+    albumErr = '';
+    const doc = await saveToDevice({ url: '/u', name: '项目合同.pdf', kind: 'doc' });
+    t.check('App 端文档明确拒绝', !doc.ok && doc.via === 'none', doc.message);
+    t.check('拒绝时一个下载请求都没发', calls.length === 0, calls.join(','));
+  } finally {
+    delete (globalThis as unknown as { uni?: unknown }).uni;
+  }
+
+  t.check('探测是运行时做的，注入撤掉就恢复', !canSave('photo'));
 }
 
 function testRetry(): void {
@@ -2450,18 +2638,22 @@ async function testMediaScanner(): Promise<void> {
 
   // —— Android 行解析：时间单位是这一层唯一真正容易错的地方 ——
   //
-  // 注意列名是 `_size`。老版本这里写的是 `size`，而 `resolver.query()` 带一个
-  // 不存在的投影列会让**整条查询**被系统拒绝 —— 「扫描相册」于是整个打不开，
-  // 界面表现只是「点了一下没反应」。这条断言就是为了钉住那个列名。
+  // 注意列名：大小是 `_size`（老版本写成 `size`），文件名是 `_display_name`
+  // （老版本写成 `display_name`），拍摄时间是 `datetaken`（老版本写成 `date_taken`）。
+  // `resolver.query()` 带一个不存在的投影列，provider 直接抛
+  // `IllegalArgumentException: Invalid column xxx`，而且经 plus.android 之后**变成
+  // 一个 null cursor**，于是整条查询被静默吞掉，界面表现只是「已列出 0 项」。
+  // 三条断言就为钉住这三个列名。
   const row = extractAndroidRow(
-    (n) => ({ _id: '7', display_name: 'a.jpg', mime_type: 'image/jpeg', bucket_display_name: '相机' } as Record<string, string>)[n],
-    (n) => ({ date_taken: 1_700_000_000_000, date_added: 1_700_000_000, date_modified: 1_700_000_100, _size: 123, width: 4, height: 3 } as Record<string, number>)[n],
+    (n) => ({ _id: '7', _display_name: 'a.jpg', mime_type: 'image/jpeg', bucket_display_name: '相机' } as Record<string, string>)[n],
+    (n) => ({ datetaken: 1_700_000_000_000, date_added: 1_700_000_000, date_modified: 1_700_000_100, _size: 123, width: 4, height: 3 } as Record<string, number>)[n],
   );
   t.check('Android 行解析出条目', row !== null);
   t.eq('date_added/date_modified 按秒换算', row?.mtime, 1_700_000_100_000);
-  t.eq('date_taken 按毫秒直用', row?.takenAt, 1_700_000_000_000);
+  t.eq('datetaken 按毫秒直用', row?.takenAt, 1_700_000_000_000);
   t.eq('isVideo 由 mime 推', row?.isVideo, false);
   t.eq('相册取 bucket 名', row?.album, '相机');
+  t.eq('文件名读的是 _display_name 列', row?.name, 'a.jpg');
   t.eq('大小读的是 _size 列', row?.size, 123);
   // 写错列名的旧行为：读 `size` 只会拿到 undefined → 0，界面上大小永远是 0，
   // 而上传走的是 assetSize()，看不出任何异常
@@ -2472,13 +2664,27 @@ async function testMediaScanner(): Promise<void> {
   );
 
   const rowNoTaken = extractAndroidRow(
-    (n) => ({ _id: '8', display_name: 'v.mp4', mime_type: 'video/mp4' } as Record<string, string>)[n],
+    (n) => ({ _id: '8', _display_name: 'v.mp4', mime_type: 'video/mp4' } as Record<string, string>)[n],
     (n) => ({ date_added: 1_700_000_000 } as Record<string, number>)[n],
   );
-  t.eq('缺 date_taken 时退到 date_added', rowNoTaken?.takenAt, 1_700_000_000_000);
+  t.eq('缺 datetaken 时退到 date_added', rowNoTaken?.takenAt, 1_700_000_000_000);
   t.eq('视频 mime 判定为视频', rowNoTaken?.isVideo, true);
   t.eq('缺 bucket 时退到默认相册', rowNoTaken?.album, '相机胶卷');
   t.eq('缺 _id 时返回 null', extractAndroidRow(() => undefined, () => undefined), null);
+
+  // —— 不支持 SQL 分页的机器：整批取回来再切片 ——
+  //
+  // 真机上 MediaStore 会把 `sortOrder` 里的 `LIMIT/OFFSET` 当非法列拒掉，
+  // 于是 listAssets 退到「全取 + slicePage」。切片错了不会报错，只会让用户在
+  // 翻页时少一张或重复一张，所以边界要钉住。
+  const all105 = Array.from({ length: 105 }, (_, i) => i);
+  const page = (off: number, lim: number) => slicePage(all105, off, lim).join(',');
+  t.eq('首片取前 3 条', page(0, 3), '0,1,2');
+  t.eq('第二片接着取', page(3, 3), '3,4,5');
+  t.eq('尾片不足一页时只给剩下的', page(102, 3), '102,103,104');
+  t.eq('越过末尾给空数组', page(200, 3), '');
+  t.eq('limit 为 0 给空数组', page(0, 0), '');
+  t.eq('负 offset 当作 0', page(-5, 2), '0,1');
 
   // —— 用临时副本的名字回查相册索引 ——
   //
@@ -2956,6 +3162,114 @@ class StepSpyClient {
   }
 }
 
+async function testAndroidMediaBackup(): Promise<void> {
+  t.section('Android 相册备份（7 份合成文件，内存 NAS）');
+  const maxRead = 128 * 1024;
+  const chunkSize = 4 * maxRead + 31; // 故意错开原生读取边界，每份还有一个短尾片
+  const files = Array.from({ length: 7 }, (_, i) => {
+    const bytes = pseudoRandom(2 * chunkSize + 17 + i, 100 + i);
+    const name = `sample-${i}.jpg`;
+    const file = { key: `media:${name}`, name, size: bytes.length, mtime: 1 };
+    return { file, bytes, declared: '', chunks: [] as Buffer[] };
+  });
+  const byName = new Map(files.map((f) => [f.file.name, f]));
+  const bridge: NativeMediaBridge = new FakeMediaBridge([], {});
+  let reads = 0;
+  let largestRead = 0;
+  let heartbeatAt = -1;
+  bridge.assetSize = async (id) => byName.get(id)!.bytes.length;
+  bridge.readAsset = async (id, offset, length) => {
+    reads += 1;
+    largestRead = Math.max(largestRead, length);
+    // 在第一段内才排定时器，排除 stat、读取前和哈希阶段让出的干扰。
+    if (reads === 1) setTimeout(() => { heartbeatAt = reads; }, 0);
+    return byName.get(id)!.bytes.subarray(offset, offset + length);
+  };
+  const source = createMediaSource(bridge);
+  const probe = await source.readRange(files[0].file, { start: 13, length: chunkSize });
+  t.check('同一次大范围读取的两段之间能执行定时器', heartbeatAt > 0 && heartbeatAt < reads, `${heartbeatAt}/${reads}`);
+  t.check('非零偏移分段拼接准确', files[0].bytes.subarray(13, 13 + chunkSize).equals(probe));
+
+  let puts = 0;
+  const nas = {
+    async initUpload({ name, sha256, size }: { name: string; sha256: string; size: number }) {
+      byName.get(name)!.declared = sha256;
+      return { uploadId: name, chunkSize, totalChunks: Math.ceil(size / chunkSize), received: [] };
+    },
+    async putChunk(id: string, index: number, data: Uint8Array) {
+      puts += 1;
+      byName.get(id)!.chunks[index] = Buffer.from(data);
+    },
+    async completeUpload(id: string) {
+      const bytes = Buffer.concat(byName.get(id)!.chunks);
+      return { path: `/dest/${id}`, size: bytes.length, sha256: sha256Hex(bytes) };
+    },
+  };
+  const q = new TransferQueue(
+    { client: nas as unknown as NasClient, source, ledger: new Ledger(), deviceId: 'dev' },
+    { concurrency: 2, maxAttempts: 1 },
+  );
+  for (const { file } of files) q.enqueue('album', file, `/dest/${file.name}`);
+  q.start();
+  await waitFor(() => q.stats().pending + q.stats().running === 0, 5000);
+  t.eq('7 份文件全部上传完成', q.stats().done, 7);
+  t.check('哈希和上传都限制单次过桥不超过 128 KiB', largestRead <= maxRead, String(largestRead));
+  t.check('7 份文件登记的 SHA-256 均与 node:crypto 一致', files.every((f) => f.declared === sha256Hex(f.bytes)));
+  t.eq('每份恰好传 3 片，无重复上传', puts, 7 * 3);
+  for (const { file, bytes, chunks } of files) {
+    const exact = [0, 1, 2].every((i) => chunks[i]?.equals(bytes.subarray(i * chunkSize, (i + 1) * chunkSize)));
+    t.check(`${file.name} 分片索引、长度和字节与原文一致`, chunks.length === 3 && exact);
+  }
+  q.dispose();
+}
+
+async function testMediaPause(): Promise<void> {
+  t.section('相册读取中暂停与立即恢复（单任务，两个并发位）');
+  const bridge = new FakeMediaBridge([], {});
+  bridge.assetSize = async () => 8;
+  // 用已登记指纹、尚未传完的任务验证读取中暂停。新文件首传会直接复用哈希缓存。
+  const resumeLedger = new Ledger();
+  const resumeBytes = new Uint8Array(8).fill(9);
+  const resumeQuick = quickFingerprint({ size: 8, mtime: 1, head: resumeBytes, tail: new Uint8Array(0) });
+  resumeLedger.rememberHash('media:1', { size: 8, mtime: 1, quick: resumeQuick }, sha256OfBytes(resumeBytes));
+  const q = new TransferQueue(
+    {
+      client: new StepSpyClient(8, 4) as unknown as NasClient,
+      source: createMediaSource(bridge),
+      ledger: resumeLedger,
+      deviceId: 'dev',
+      chunkConcurrency: 1,
+    },
+    { concurrency: 2 },
+  );
+  const task = q.enqueue('album', { key: 'media:1', name: 'a.bin', size: 8, mtime: 1 }, '/dest/a.bin');
+  let pauses = 0;
+  let canceled = false;
+  let overlap = false;
+  q.subscribe((e) => {
+    if (e.kind === 'task' && e.task.state === 'canceled') canceled = true;
+  });
+  bridge.readAsset = async (_id, _offset, length) => {
+    if (task.phase === 'uploading' && pauses < 2) {
+      pauses += 1;
+      q.pause();
+      if (pauses === 2) {
+        q.start(); // 上一次读还没返回，空闲并发位也不能再次派发同一个任务
+        overlap = q.stats().running > 0;
+      }
+    }
+    return new Uint8Array(length).fill(9);
+  };
+  q.start();
+  await waitFor(() => canceled || (q.paused && task.attempts === 0), 2000);
+  t.check('首次暂停收尾后仍待续传，不消耗重试次数', q.paused && task.state === 'pending' && !task.error && task.attempts === 0);
+  q.start();
+  await waitFor(() => canceled || task.state === 'done' || task.state === 'failed', 2000);
+  t.check('再次暂停后立即恢复，旧读取收尾前没有重复调度', pauses === 2 && !overlap);
+  t.check('全程未误报取消，恢复后完成两个分片', !canceled && task.state === 'done' && task.outcome?.chunksUploaded === 2);
+  q.dispose();
+}
+
 /**
  * 原生字节回传 —— 「进度 0%、不报错、不失败」那次故障的真正元凶。
  *
@@ -3067,6 +3381,14 @@ async function testNativeByteTransfer(): Promise<void> {
     newObject: () => 'ééééééé',
   };
   t.eq('字符数不符时不硬截，退回慢路径', [...javaBytesToUint8(mangled, { 0: 1, 1: 2, 2: 3 }, 3)].join(','), '1,2,3');
+
+  const raw = pseudoRandom(4097, 42);
+  let heartbeat = false;
+  setTimeout(() => { heartbeat = true; }, 0);
+  const slow = await javaBytesToUint8Async(mangled, new Int8Array(raw), raw.length);
+  t.check('异步慢路径给定时器执行机会', heartbeat);
+  t.check('有符号 Java 字节逐个转回原文', raw.equals(slow));
+  t.check('读不到的字节不能静默补零', await javaBytesToUint8Async(mangled, { 0: 1 }, 2).then(() => false, () => true));
 
   // plus.android 里静态方法有两种写法：importClass 之后直接当属性调，
   // 或 invoke(类, 方法名)。不同宿主支持哪一种并不一致，两条都得能用。
@@ -3273,9 +3595,11 @@ async function testNativeByteTransfer(): Promise<void> {
   // 而这两件的排查方向完全不同 —— 上一轮就是卡在这里没法收敛。
   const steps: string[] = [];
   const spy = new StepSpyClient(8, 4);
+  let firstReadBytes = 0;
   const source: SourceAdapter = {
     name: 'step-spy',
     async readRange(_file: SourceFile, range: ByteRange): Promise<Uint8Array> {
+      firstReadBytes += range.length;
       return new Uint8Array(range.length).fill(9);
     },
     async stat(file: SourceFile) {
@@ -3295,6 +3619,7 @@ async function testNativeByteTransfer(): Promise<void> {
   });
 
   const trace = steps.join(' → ');
+  t.eq('首传小文件只读取一次，上传分片复用同一次指纹读取结果', firstReadBytes, 8);
   t.check('报了「确认源文件」', steps.includes('确认源文件还在'), trace);
   t.check('报了「读首尾 64 KB」', steps.some((s) => s.includes('64 KB')), trace);
   t.check('报了「算完整哈希」', steps.includes('计算完整哈希'), trace);
@@ -3315,6 +3640,41 @@ async function testNativeByteTransfer(): Promise<void> {
     },
   });
   t.eq('没有一条进度事件缺 step', missingStep, 0);
+
+  // 第二次上传复用账本，确保测试真的经过分片读取，而非首传的前缀缓存。
+  const pipelineFile = { key: 'pipe', name: 'p.bin', size: 16, mtime: 100 };
+  const pipelineLedger = new Ledger();
+  const pipeClient = new StepSpyClient(16, 4);
+  pipeClient.completeUpload = async () => ({ size: 16 }); // 省略 sha256，账本保留本地哈希
+  const pipeDeps = { ledger: pipelineLedger, deviceId: 'dev', client: pipeClient as unknown as NasClient, source };
+  await uploadFile(pipelineFile, '/a/p.bin', pipeDeps);
+  let reading = 0, sending = 0, maxReading = 0, maxSending = 0;
+  let overlap = false;
+  const bitmaps: (readonly number[])[] = [];
+  pipeClient.putChunk = async () => {
+    maxSending = Math.max(maxSending, ++sending);
+    await new Promise(r => setTimeout(r, 12));
+    sending--;
+  };
+  const piped = await uploadFile(pipelineFile, '/b/p.bin', {
+    ...pipeDeps, serialChunkReads: true, chunkConcurrency: 2,
+    source: {
+      ...source,
+      async readRange(file, range) {
+        if (sending) overlap = true;
+        maxReading = Math.max(maxReading, ++reading);
+        await new Promise(r => setTimeout(r, 1));
+        reading--;
+        return source.readRange(file, range);
+      },
+    },
+    onProgress: p => { if (p.phase === 'uploading') bitmaps.push(p.received); },
+  });
+  t.eq('原生桥读取保持串行', maxReading, 1);
+  t.check('读取与网络发送重叠且限制两片在途', overlap && maxSending <= 2, String(maxSending));
+  t.eq('分片网络发送完整', piped.sent, 16);
+  t.eq('位图只在确认新片时更换快照', new Set(bitmaps).size, 5);
+  t.eq('历史进度位图不随最新进度变化', bitmaps[0].length, 0);
 
   // —— ⑦ 步骤要真的落到队列任务上，界面才有东西可显示 ——
   const q = new TransferQueue(
@@ -3992,7 +4352,7 @@ function testPairing(): void {
   t.section('扫码配对编解码（pairing）');
 
   const payload = {
-    lanUrl: 'http://192.168.88.189:8686',
+    lanUrl: 'http://192.0.2.10:8686',
     wanUrl: '',
     token: 'abc-123_XYZ',
   };
@@ -4026,11 +4386,11 @@ function testMask(): void {
   t.section('地址脱敏（maskUrl）');
 
   // IPv4：保留前两段，后两段打码；端口保留（功能性，非隐私）
-  t.eq('IPv4 带端口', maskUrl('http://192.168.88.189:8686'), '192.168.*.*:8686');
+  t.eq('IPv4 带端口', maskUrl('http://192.0.2.10:8686'), '192.0.*.*:8686');
   t.eq('IPv4 无端口', maskUrl('https://192.168.1.5'), '192.168.*.*');
   t.eq('10 网段', maskUrl('http://10.0.0.2:8686'), '10.0.*.*:8686');
-  t.eq('带路径被截掉', maskUrl('http://192.168.88.189:8686/foo/bar'), '192.168.*.*:8686');
-  t.eq('无协议也能打码', maskUrl('192.168.88.189:8686'), '192.168.*.*:8686');
+  t.eq('带路径被截掉', maskUrl('http://192.0.2.10:8686/foo/bar'), '192.0.*.*:8686');
+  t.eq('无协议也能打码', maskUrl('192.0.2.10:8686'), '192.0.*.*:8686');
 
   // 域名：只露首字符 + 主域名后两段
   t.eq('三段域名', maskUrl('https://nas.example.com:8686'), 'n***.example.com:8686');
@@ -4042,7 +4402,7 @@ function testMask(): void {
   t.eq('纯空白', maskUrl('   '), '');
 
   // 打码前后必须不同（别退化成原样返回）
-  t.eq('打码确实改了内容', maskUrl('http://192.168.88.189:8686') !== 'http://192.168.88.189:8686', true);
+  t.eq('打码确实改了内容', maskUrl('http://192.0.2.10:8686') !== 'http://192.0.2.10:8686', true);
 }
 
 async function testYield(): Promise<void> {
@@ -4195,6 +4555,8 @@ async function main(): Promise<void> {
   testHuman();
   testPlan();
   testFileType();
+  testMediaKind();
+  await testSave();
   testPerf();
   testRetry();
   testThrottle();
@@ -4214,6 +4576,11 @@ async function main(): Promise<void> {
   testBase64();
   testThumbCache();
   testTimeline();
+  await testGuestInboxApi();
+  testMainTabs();
+  testUiTheme();
+  await testReadyGate();
+  await testNasPhotoApi();
   testFamilyConfig();
   testFamilyTargets();
   testInvite();
@@ -4224,6 +4591,8 @@ async function main(): Promise<void> {
   await testNativeDir();
   await testIoResilience();
   await testNativeByteTransfer();
+  await testAndroidMediaBackup();
+  await testMediaPause();
   await testContactsFlow();
   await integration();
 
@@ -4234,6 +4603,196 @@ async function main(): Promise<void> {
     console.log('\n全部通过。');
   }
   process.exit(failed ? 1 : 0);
+}
+
+/**
+ * 启动闸门。
+ *
+ * 这一组守的是一个真事故：H5 刷新后页面永久停在「请先连接 NAS」，
+ * 因为页面在 `onLaunch` 那一串异步跑完之前读了客户端，而它不会重跑。
+ * 门本身只有四个风险点，全在这里钉住：该挂住时挂住、幂等、超时是分支不是异常、
+ * 多个等待者一个都不许漏（漏掉的那个就是下一个「转不出来的页面」）。
+ */
+async function testReadyGate(): Promise<void> {
+  t.section('启动闸门（页面等启动序列）');
+
+  t.eq('默认上限 12 秒', READY_TIMEOUT_MS, 12_000);
+
+  // ① 没开门时 wait 必须挂住，开门才放行
+  {
+    const gate = createReadyGate();
+    let settled: string | null = null;
+    const waiting = gate.wait().then((r) => {
+      settled = r;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    t.eq('未开门时 wait 不返回', settled, null);
+    t.eq('第一次 open 返回 true', gate.open(), true);
+    t.eq('开门后 wait 得到 open', await waiting, 'open');
+  }
+
+  // ② open 幂等：重复开不重复放行（放行两次会让等门后的加载跑两遍）
+  {
+    const gate = createReadyGate();
+    t.eq('第一次 open', gate.open(), true);
+    t.eq('第二次 open 返回 false', gate.open(), false);
+    t.eq('isOpen 读得到', gate.isOpen, true);
+  }
+
+  // ③ 已开门时 wait 立刻通过（热启动 / 二次进页面走的是这条路）
+  {
+    const gate = createReadyGate();
+    gate.open();
+    t.eq('已开门再 wait 立刻 open', await gate.wait(), 'open');
+  }
+
+  // ④ 超时是预期分支：返回 'timeout'，不抛错
+  {
+    const gate = createReadyGate();
+    const started = Date.now();
+    t.eq('超时返回 timeout', await gate.wait(20), 'timeout');
+    t.check('确实等满了上限才返回', Date.now() - started >= 15, `实际等了 ${Date.now() - started} ms`);
+    t.eq('超时后门仍然是关的', gate.isOpen, false);
+  }
+
+  // ⑤ wait(0) / 负数 / NaN = 不等。明确一个「不等待」的定义，
+  //    免得调用方写了 wait(0) 却意外挂到 12 秒上限上
+  {
+    const gate = createReadyGate();
+    t.eq('wait(0) 立即超时', await gate.wait(0), 'timeout');
+    t.eq('wait(-1) 立即超时', await gate.wait(-1), 'timeout');
+    t.eq('wait(NaN) 立即超时', await gate.wait(Number.NaN), 'timeout');
+  }
+
+  // ⑥ 多个等待者全部放行
+  {
+    const gate = createReadyGate();
+    const all = Promise.all([gate.wait(), gate.wait(), gate.wait()]);
+    gate.open();
+    t.eq('三个等待者都被放行', (await all).join(','), 'open,open,open');
+  }
+
+  // ⑦ 超时过的等待者不会把门弄坏：门之后照常开、照常放行
+  {
+    const gate = createReadyGate();
+    const first = await gate.wait(5);
+    const second = await gate.wait(5);
+    t.eq('两次都按超时返回', `${first},${second}`, 'timeout,timeout');
+    t.eq('超时之后开门仍然成功', gate.open(), true);
+    t.eq('超时之后新等待者立刻通过', await gate.wait(), 'open');
+  }
+
+  // ⑧ 单例必须是一扇真门：`App.vue` 开它、各页面等它，是同一个实例
+  {
+    t.eq('启动时门是关的', startupGate.isOpen, false);
+    t.eq('单例可以被打开', startupGate.open(), true);
+    t.eq('单例开门后 wait 通过', await startupGate.wait(), 'open');
+  }
+}
+
+async function testGuestInboxApi(): Promise<void> {
+  t.section('统一 NAS 访客收件 API');
+
+  const calls: Array<{ url: string; headers: Record<string, string>; body?: string }> = [];
+  const http = {
+    name: 'test',
+    async send(req: { url: string; headers?: Record<string, string>; body?: string }) {
+      calls.push({ url: req.url, headers: req.headers ?? {}, body: req.body });
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        text: JSON.stringify({ collections: [] }),
+      };
+    },
+  };
+  const client = new GuestInboxClient({ baseUrl: 'http://nas.local:8686', http, token: 'nas-admin-session' });
+  await client.listCollections();
+  t.eq('收件管理 API 复用 NAS 服务地址', calls[0]?.url, 'http://nas.local:8686/api/v1/guest-inbox/admin/collections');
+  t.eq('收件管理复用 NAS 管理员会话', calls[0]?.headers.authorization, 'Bearer nas-admin-session');
+  t.eq('H5 分享链接使用当前应用 origin', guestShareOrigin({ isH5: true, browserOrigin: 'https://app.example' }), 'https://app.example');
+  t.eq('原生分享链接优先使用 NAS 外网地址', guestShareOrigin({ isH5: false, wanUrl: 'https://public.example:8686', lanUrl: 'http://nas.local:8686' }), 'https://public.example:8686');
+}
+
+function testMainTabs(): void {
+  t.section('主导航精简');
+  t.eq(
+    '管理员看到概览、相册、文件、访客收件和我的',
+    mainTabs(true).map((tab) => tab.key).join(','),
+    'index,media,files,guest-inbox,me',
+  );
+  t.eq(
+    '管理员菜单名：概览 / 相册 / 文件 / 收件 / 我的',
+    mainTabs(true)
+      .map((tab) => tab.label)
+      .join(','),
+    '概览,相册,文件,收件,我的',
+  );
+  // 成员四个标签：本机（手机照片）→ 传输（队列）→ 云相册（NAS 相册）→ 设置
+  t.eq(
+    '成员看到本机、传输、云相册和设置',
+    mainTabs(false).map((tab) => tab.key).join(','),
+    'content,index,media,me',
+  );
+  t.eq(
+    '成员菜单名：本机 / 传输 / 云相册 / 设置',
+    mainTabs(false)
+      .map((tab) => tab.label)
+      .join(','),
+    '本机,传输,云相册,设置',
+  );
+  t.eq(
+    '成员也能进 NAS 相册（云相册指向 nas-gallery）',
+    mainTabs(false).find((tab) => tab.key === 'media')?.url,
+    '/pages/nas-gallery/index',
+  );
+}
+
+function testUiTheme(): void {
+  t.section('拾光纸面主题');
+  t.eq('默认主题为自然青绿', normalizeUiTheme(null).palette, 'nature');
+  t.eq('支持四色板', UI_PALETTES.join(','), 'minimal,nature,warm,wedding');
+  t.eq('无效色板安全回退', normalizeUiTheme({ palette: 'neon', material: 'glass' }).palette, 'nature');
+  t.eq('低动效材质保留独立取值', normalizeUiTheme({ palette: 'warm', material: 'simple' }).material, 'simple');
+  t.eq('无效明暗值使用系统模式', normalizeUiTheme({ palette: 'wedding', mode: 'sepia' }).mode, 'system');
+}
+
+async function testNasPhotoApi(): Promise<void> {
+  t.section('NAS 照片代理 API');
+  const requests: Array<{ url: string; headers: Record<string, string>; responseType?: string }> = [];
+  const http = {
+    name: 'test',
+    async send(req: { url: string; headers?: Record<string, string>; responseType?: string }) {
+      requests.push({ url: req.url, headers: req.headers ?? {}, responseType: req.responseType });
+      if (req.responseType === 'arraybuffer') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+          text: '',
+          binary: Uint8Array.from([1, 2, 3]).buffer,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        text: JSON.stringify({
+          path: '/chunchu/照片',
+          directories: [{ name: '2026', path: '/chunchu/照片/2026' }],
+          media: [{ name: 'IMG_01.jpg', type: 'photo', size: 100, takenAt: 1 }],
+          count: { directories: 1, media: 1 },
+        }),
+      };
+    },
+  };
+  const client = new NasClient({ baseUrl: 'http://nas.local:8686', token: 'nas-device-token', http });
+  const dir = await client.photoDirectory('/chunchu/照片');
+  t.eq('NAS 照片目录由服务端代理读取', dir.path, '/chunchu/照片');
+  t.eq('目录请求携带 NAS 令牌', requests[0]?.headers.authorization, 'Bearer nas-device-token');
+  const image = await client.photoThumbnail('/chunchu/照片/IMG_01.jpg');
+  t.eq('缩略图使用认证二进制请求', requests[1]?.responseType, 'arraybuffer');
+  t.eq('缩略图请求使用 nas_app 代理', new URL(requests[1]?.url ?? '').pathname, '/api/v1/photos/thumb');
+  t.eq('图片响应保留 MIME', image.contentType, 'image/jpeg');
+  t.eq('图片响应转成可显示的 data URL', image.dataUrl.startsWith('data:image/jpeg;base64,'), true);
 }
 
 /**
@@ -4566,7 +5125,7 @@ function testInvite(): void {
 
   // —— 编解码往返 ——
   const invite = {
-    lanUrl: 'http://192.168.88.189:8686',
+    lanUrl: 'http://192.0.2.10:8686',
     wanUrl: 'https://home.example.com:8686',
     code: GOOD,
     member: '小姨',

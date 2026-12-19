@@ -9,11 +9,20 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-COPY package.json ./
-COPY src ./src
-COPY config.example.json ./
+COPY server/package.json ./package.json
+COPY server/src ./src
+COPY server/config.example.json ./config.example.json
+COPY guest-inbox/server.mjs /guest-inbox/server.mjs
+COPY guest-inbox/lib /guest-inbox/lib
+COPY guest-inbox/public /guest-inbox/public
 
 RUN mkdir -p /data
+
+# 缩略图要快，就得有 sharp（可选依赖）：装不上时服务端会退化成「直出原图」，
+# 手机上表现为云相册一个个格子慢慢下载几 MB 的原片。构建期有网，这里一次性装好并写进镜像。
+# 失败不阻断构建（保持「零依赖也能跑」的降级路径），但会在构建日志里留下明确提示。
+RUN npm install sharp@0.32.6 --no-save --no-audit --no-fund \
+    || echo "[build] sharp 未安装：缩略图将退化为直出原图"
 
 EXPOSE 8686
 

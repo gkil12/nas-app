@@ -1,19 +1,28 @@
 # NAS 同步（nas_app）
 
-把手机里的照片、视频、文档归档到**自己的群晖 NAS** 的自用应用：`server/` 是跑在 NAS 上的服务端（Docker 单容器），
-`client/` 是 uni-app 手机客户端。不经过云盘，不经过第三方服务器，数据全程留在局域网和自己的硬盘上。
+把手机里的照片、视频、文档归档到**自己的群晖 NAS** 的自用应用：`client/` 是 uni-app 手机客户端，
+`server/` 是统一 NAS 后端，`guest-inbox/` 是其内部访客收件模块。一个 nas-sync 进程和地址提供家庭备份、访客邀请、上传与分享页。
 
-现状：服务端与客户端均可运行，服务端已具备分片续传、秒传去重、回收站、设备令牌、家庭成员与数据隔离、
-可选照片引擎（PiGallery2）代理；客户端具备原生相册/目录枚举、可选端到端加密、通讯录备份。
-真机原生桥（MediaStore / SAF / PhotoKit）的反射调用尚未在真机上跑过，这是唯一还没做的一步。
+访客收件管理复用 NAS 管理员会话，不再使用独立拾光密码或地址；访客自身的访问码和上传会话继续隔离。PiGallery2 的照片目录只读挂载，照片请求经 nas_app 的成员权限代理。
 
 ## 项目来源
 
-- 本仓库（私有镜像）：<https://gitee.com/mu-nanzhi/nas-app>
+- 开源仓库：<https://github.com/gkil12/nas-app>
 - 自研项目，无上游代码；部署环境为群晖 DSM（Docker / Container Manager）。
 - 详细文档：需求 [`docs/PRD.md`](docs/PRD.md)、可交互原型 [`docs/prototype.html`](docs/prototype.html)、
   服务端 [`server/README.md`](server/README.md)、客户端 [`client/README.md`](client/README.md)、
-  群晖部署 [`deploy/DEPLOY-DSM.md`](deploy/DEPLOY-DSM.md)。
+  群晖部署 [`deploy/DEPLOY-DSM.md`](deploy/DEPLOY-DSM.md)、访客收件 [`guest-inbox/README.md`](guest-inbox/README.md)。
+
+## 统一部署
+
+1. 复制仓库根目录的 `.env.example` 为 `.env`，按 NAS 实际位置填写存储根目录、访客收件/归档目录、原拾光数据卷名称及照片引擎凭据。
+2. 将 NAS 照片根目录挂载给 PiGallery2 时保持只读；访客上传目录使用专用目录。
+3. 在仓库根目录运行 `docker compose up -d --build`。
+4. 手机管理员在「看板」查看概况，从「照片」浏览 NAS 媒体，从「收件」创建邀请；家庭成员仍按其目录权限浏览和备份。
+
+访客分享页由同一 NAS 服务提供，路径为 `/r/:slug`。H5 分享链接使用当前网页地址；原生 App 根据 NAS 外网、最近可用和内网地址顺序自动生成。默认仅需开放 NAS 服务的 `8686` 端口（另有本机访问的 PiGallery2 管理端口）。
+
+新安装请先按 [`deploy/DEPLOY-STACK.md`](deploy/DEPLOY-STACK.md) 完成 PiGallery2 的管理员初始化与目录权限配置；根目录 `.env` 中的引擎密码不会自动创建引擎账号。
 
 ## 主要功能
 
@@ -27,8 +36,7 @@
 - **设备令牌** —— 一台设备一张令牌，可签发 / 改名 / 轮换 / 吊销 / 恢复 / 彻底删除；明文只在签发那一刻出现一次。
 - **家庭成员与数据隔离** —— 一个实例 = 一个家庭，成员各有自己的数据空间与被分配的存储目录；
   内置「家庭」成员承接升级前的全部数据（不可删、不可改名）。
-- **相册与照片引擎（可选）** —— 接入 PiGallery2 后，App 的相册/时间线/搜索走服务端代理（凭据不下发手机）；
-  不配引擎时行为与老部署完全一致。
+- **NAS 照片浏览** —— PiGallery2 随统一 Compose 部署，手机端浏览经 nas_app 服务端代理并按成员目录授权。
 - **统计与搜索** —— 文件数/总量/类型分布/Top 设备/配额/卷空间，按天入库趋势，跨根目录文件名搜索。
 - **零第三方依赖** —— 服务端只用 Node 内置模块（`node:http` + `node:sqlite`），镜像里就几个 js 文件。
 
@@ -47,6 +55,9 @@
 
 ```text
 nas_app/
+├── docker-compose.yml              一键部署 nas-sync、访客收件与 PiGallery2
+├── .env.example                    统一部署环境变量模板（复制为根目录 .env）
+├── guest-inbox/                    拾光访客收件服务、网页入口与测试
 ├── docs/
 │   ├── PRD.md                      需求文档（模块 M1–M10、场景 S1–S6、非功能需求）
 │   ├── prototype.html              可交互原型（可直接在浏览器里点）
@@ -108,9 +119,9 @@ scp -r server/* 你的用户名@NAS_IP:/volume1/docker/nas_app/
 ```yaml
 # 2. 改 docker-compose.yml —— 唯一必改的地方
     environment:
-      NAS_ROOTS: "/chunchu:/volume2/chunchu"   # virtual:disk，逗号分隔可配多条
+      NAS_ROOTS: "/nas-data:/volume2/nas-data"   # 按你的 NAS 实际路径调整
     volumes:
-      - /volume2/chunchu:/volume2/chunchu      # 与上面的 disk 同名
+      - /volume2/nas-data:/volume2/nas-data      # 与上面的 disk 同名
 ```
 
 ```bash
@@ -188,13 +199,15 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 | --- | --- | --- |
 | `NAS_ROOTS` | — | 落点映射，`virtual:disk` 逗号分隔或 JSON 数组；与 `config.json` 二选一，环境变量优先 |
 | `NAS_DATA_DIR` | `./data` | 元数据库与暂存目录（compose 里为 `/data`） |
-| `NAS_DEFAULT_TARGET` | `/chunchu/手机备份` | App 默认落点 |
+| `NAS_DEFAULT_TARGET` | `/nas-data/手机备份` | App 默认落点 |
 | `NAS_CHUNK_SIZE` | `4194304` | 分片大小（4 MB） |
 | `NAS_QUOTA` | `0`（不限） | 归档总量上限，接受 `2TB` / `500GB` / 字节数 |
 | `NAS_TLS_KEY` / `NAS_TLS_CERT` | — | 内置 TLS，必须成对出现（只给一个会拒绝启动） |
 | `NAS_TLS_MIN` | `TLSv1.2` | 最低 TLS 版本（可提到 `TLSv1.3`） |
 | `NAS_CORS_ORIGIN` | `*` | H5 跨域来源，可给逗号分隔白名单 |
-| `NAS_TRUST_PROXY` | `false` | 是否信任 `X-Forwarded-For`（只有前面确有自己的反代时才开） |
+| `NAS_TRUST_PROXY` | `false` | 是否信任反代头（`X-Forwarded-For` / `CF-Connecting-IP` / `X-Real-IP`，只有前面确有自己的反代时才开） |
+| `NAS_HOST` | `0.0.0.0` | 监听地址；设 `::` 同时监听 IPv4+IPv6（双栈） |
+| `NAS_ACCESS_ROUTES` | — | 接入端点目录 `kind=url` 逗号分隔（`ipv6`/`p2p`/`tailscale`/`cloudflare`/`relay`），由 `/api/v1/ping` 的 `access` 块下发给客户端 |
 | `NAS_AUTH_FAIL_LIMIT` / `_WINDOW` / `_LOCK` | `20` / `300` / `60` | 失败限速：次数 / 窗口秒 / 封锁秒；只数 401，成功一次清零 |
 | `ENGINE_URL` / `ENGINE_ADMIN_USER` / `ENGINE_ADMIN_PASSWORD` | — | 照片引擎（PiGallery2）地址与管理员凭据；`member` 模式下缺管理员凭据会拒绝启动 |
 | `ENGINE_MODE` | `member` | `member` 双层隔离（引擎侧按成员建号建权限）/ `admin` 单层（服务端自己过滤路径） |
@@ -207,7 +220,7 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 
 ### 关键设计（踩过的坑，改代码前先读）
 
-1. **`virtual` 与 `disk` 必须分开**：群晖共享文件夹 `/chunchu` 物理上在 `/volume2/chunchu`，名字和物理路径对不上。
+1. **`virtual` 与 `disk` 必须分开**：NAS 共享文件夹的虚拟名与容器内实际挂载路径可以不同。
    服务端维护显式映射：`virtual` 是 App 里显示的路径（对齐 DSM File Station），`disk` 是容器内实际路径。
 2. **幽灵目录：宁可启动失败，也不静默写错位置**：compose 里的 `disk` 在宿主机上不存在时，Docker 会默默建一个空目录挂进去，
    文件落在 DSM 看不见的地方。服务端三层防线：启动时读 `/proc/self/mountinfo` 验证挂载点、根不存在时拒绝一切读写
@@ -235,7 +248,7 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 
 - 默认端口 `8686`（`server/config.example.json` 与 compose 一致），健康检查探针为 `GET /api/v1/ping`，
   且会自动跟随是否启用内置 TLS 切换 http/https。
-- 跨卷允许挂载：`/volume1/docker/nas_app/data` 与 `/volume2/chunchu` 不同卷互不影响；秒传在同卷内走硬链接，
+- 跨卷允许挂载：`/volume1/docker/nas_app/data` 与 `/volume2/nas-data` 不同卷互不影响；秒传在同卷内走硬链接，
   跨卷退化为本地复制（手机端仍然零流量）。
-- 群晖共享文件夹属主不是 root（compose 里 `user: "1026:100"` 需按 `id <用户名>` 实测替换）；
+- 群晖共享文件夹属主不是 root（compose 里的 `user:` 需按 `id <用户名>` 实测替换）；
   填错的表现是文件能写进去但 DSM 里属主异常且无法删除。

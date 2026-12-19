@@ -1,0 +1,228 @@
+/**
+ * 组件库桥接层：把本项目的设计令牌翻译成组件库（wot-ui v2）的语义变量。
+ *
+ * 为什么要有这一层：
+ *   tokens.css 是「本产品的颜色语言」，组件库是「行为与无障碍的实现」。
+ *   两者中间必须有一张翻译表，否则会出现「库组件是蓝色、自研组件是青绿」
+ *   这种一眼看穿的拼装感；那种情况下大家就会开始手写组件，轮子又造回来了。
+ *
+ * 三条硬规矩（改这个文件前先看一遍）：
+ *   ① **只覆盖语义层**（`--wot-primary-*` / `--wot-text-*` / `--wot-border-*`）。
+ *      组件级变量（`--wot-button-primary-bg` 之类）留给「某个组件在某个局部要例外」时用，
+ *      写在这里等于把库当私有组件用，以后库升级会踩空。
+ *   ② **主色必须给整条 10 级色阶**。库内部用 `$primary-1` 当 plain/soft 底色、
+ *      `$primary-6` 当实色、`$primary-7` 当按下态；只覆盖 `-6` 的话，实心按钮变了、
+ *      浅底按钮还是库默认的蓝 —— 这是最容易漏的一处。
+ *   ③ 每个 color-mix() 前面都先写一个等价的不透明 hex。老 Android WebView 不认
+ *      color-mix 时，后一条声明整条失效、退回前一条，而不是退回库默认色。
+ */
+
+/* 主色派生色阶：以 --primary(#0e9c8a) 为基准往白里调，用于浅底/描边/按压态 */
+:root,
+page {
+  /* 浅底（plain / soft 按钮底色、选中行底色） */
+  --wot-primary-1: #e4f6f1; /* = --primary-soft */
+  --wot-primary-1: var(--primary-soft);
+  --wot-primary-2: #39ae9f;
+  --wot-primary-2: color-mix(in srgb, var(--primary) 18%, #ffffff);
+  --wot-primary-3: #5bbcaf;
+  --wot-primary-3: color-mix(in srgb, var(--primary) 32%, #ffffff);
+  --wot-primary-4: #86cdc4;
+  --wot-primary-4: color-mix(in srgb, var(--primary) 50%, #ffffff);
+  --wot-primary-5: #bbe3de;
+  --wot-primary-5: color-mix(in srgb, var(--primary) 72%, #ffffff);
+
+  /* 实色与按压态 */
+  --wot-primary-6: #0e9c8a;
+  --wot-primary-6: var(--primary);
+  --wot-primary-7: #0c8374;
+  --wot-primary-7: color-mix(in srgb, var(--primary) 84%, #000000);
+
+  /* 深色阶（用于 hover 在深面上的描边、图标的强调色） */
+  --wot-primary-8: #0a6d61;
+  --wot-primary-8: color-mix(in srgb, var(--primary) 70%, #000000);
+  --wot-primary-9: #08564c;
+  --wot-primary-9: color-mix(in srgb, var(--primary) 55%, #000000);
+  --wot-primary-10: #063e37;
+  --wot-primary-10: color-mix(in srgb, var(--primary) 40%, #000000);
+
+  /* 功能色：直接复用项目语义色，不另立一套 */
+  --wot-danger-main: #e24b4a;
+  --wot-danger-main: var(--danger);
+  --wot-danger-surface: #fcebeb;
+  --wot-danger-surface: var(--danger-soft);
+  --wot-warning-main: #ef9f27;
+  --wot-warning-main: var(--warn);
+  --wot-success-main: #0e9c8a;
+  --wot-success-main: var(--primary);
+  --wot-info-main: #378add;
+  --wot-info-main: var(--info);
+
+  /* 文字与描边：三级文字对应 text / sub / muted */
+  --wot-text-main: #121a23;
+  --wot-text-main: var(--text);
+  --wot-text-secondary: #55637a;
+  --wot-text-secondary: var(--sub);
+  --wot-text-auxiliary: #6b7889;
+  --wot-text-auxiliary: var(--muted);
+  --wot-border-main: rgba(16, 24, 40, 0.09);
+  --wot-border-main: var(--glass-brd);
+  --wot-border-light: rgba(16, 24, 40, 0.08);
+  --wot-border-light: var(--hair);
+  --wot-divider-main: rgba(16, 24, 40, 0.08);
+  --wot-divider-main: var(--hair);
+  --wot-filled-bottom: #f5f7f9;
+  --wot-filled-bottom: var(--glass-2);
+
+  /* 形状：与 tokens.css 的圆角刻度对齐（点元素 999、面元素 16/13/10） */
+  --wot-radius-small: 10px;
+  --wot-radius-small: var(--r-sm);
+  --wot-radius-main: 10px;
+  --wot-radius-main: var(--r-md);
+  --wot-radius-large: 16px;
+  --wot-radius-large: var(--r-xl);
+  --wot-radius-extra-large: 20px;
+  --wot-radius-full: 999px;
+  --wot-radius-full: var(--r-pill);
+
+  /* 字体：库默认是系统栈，和本产品一致，显式声明一次免得以后被库改掉 */
+  --wot-typography-body-font-family: var(--font);
+}
+
+/**
+ * 深色模式：只补「会露出库默认蓝」的那几处。
+ *
+ * 深色下 `--primary-dark` 是**文字色**（比 --primary 更浅），拿它当 -7（按下态）会发白发亮，
+ * 所以这里 -7 直接等于 --primary，让按压态靠透明度而不是亮度区分。
+ */
+@media (prefers-color-scheme: dark) {
+  :root,
+  page {
+    --wot-primary-1: rgba(30, 184, 163, 0.16);
+    --wot-primary-1: var(--primary-soft);
+    --wot-primary-2: #1e8f83;
+    --wot-primary-2: color-mix(in srgb, var(--primary) 78%, #0e1620);
+    --wot-primary-3: #1f9a8d;
+    --wot-primary-3: color-mix(in srgb, var(--primary) 86%, #0e1620);
+    --wot-primary-4: #1ea897;
+    --wot-primary-4: color-mix(in srgb, var(--primary) 94%, #0e1620);
+    --wot-primary-5: #1eb09e;
+    --wot-primary-5: var(--primary);
+    --wot-primary-6: #1eb8a3;
+    --wot-primary-6: var(--primary);
+    --wot-primary-7: #1eb8a3;
+    --wot-primary-7: var(--primary);
+    --wot-primary-8: #1a9d8b;
+    --wot-primary-8: color-mix(in srgb, var(--primary) 84%, #000000);
+
+    --wot-danger-surface: rgba(226, 75, 74, 0.18);
+    --wot-danger-surface: var(--danger-soft);
+
+    --wot-text-main: #e6edf5;
+    --wot-text-main: var(--text);
+    --wot-text-secondary: #a9b6c6;
+    --wot-text-secondary: var(--sub);
+    --wot-text-auxiliary: #8491a3;
+    --wot-text-auxiliary: var(--muted);
+    --wot-border-main: rgba(255, 255, 255, 0.1);
+    --wot-border-main: var(--glass-brd);
+    --wot-border-light: rgba(255, 255, 255, 0.07);
+    --wot-border-light: var(--hair);
+    --wot-divider-main: rgba(255, 255, 255, 0.08);
+    --wot-divider-main: var(--hair);
+    --wot-filled-bottom: rgba(23, 32, 43, 0.5);
+    --wot-filled-bottom: var(--glass-2);
+  }
+}
+
+/**
+ * 组件皮肤修正：只改「形状与底槽」，不动结构。
+ *
+ * 这一小段存在的原因很具体：库默认是 4/10px 的直角体系，而本产品的规矩是
+ * **点元素一律 999、面元素 16/13/10**（design-system §2 形状）。量过一遍，
+ * 分段控件默认 364×36 / radius 10 / 底槽 #F2F3F5 —— 放在纸面卡片上就是一个
+ * 「灰底方格」，跟胶囊导航不是一家人。改法是把这三个值换成本产品的令牌，
+ * 而不是把分段控件重写一遍。
+ *
+ * 判据：这里只能出现 border-radius / background / box-shadow 这三类声明；
+ * 一旦开始写 padding、flex、display，就说明该用组件变量或该自研了。
+ *
+ * **为什么选择器要写成 `page .wd-x.wd-x` 这种叠类名的怪样子**：
+ * uni-app 构建会把组件自己的 scoped 样式编译成 `.wd-segmented[data-v-xxxx]`，
+ * 特异性是 (0,2,0)；App.vue 里的全局样式只有 (0,1,0)，不管写在前面还是后面都输，
+ * 表现就是「改了这个文件但页面毫无变化」，很容易被误判成变量名写错。
+ * 叠成 (0,3,1) 才能稳赢；不用 `!important` 是为了不把组件内部的层级一起拍平。
+ */
+page .wd-segmented.wd-segmented {
+  border-radius: var(--r-pill);
+  background: var(--track);
+}
+page .wd-segmented.wd-segmented .wd-segmented__slider,
+page .wd-segmented.wd-segmented .wd-segmented__item {
+  border-radius: var(--r-pill);
+  box-shadow: var(--sh-1);
+}
+page .wd-tag.wd-tag,
+page .wd-badge.wd-badge {
+  border-radius: var(--r-pill);
+}
+
+/**
+ * 媒体三段（`.mseg`）：保留库的键盘、点击和选中状态，外观与来源页签一致。
+ *
+ * 覆盖仍然叠到 (0,3,1) 以上，否则打不过组件自己的 `[data-v-*]`。
+ */
+page .mseg.wd-segmented {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  gap: 7px;
+}
+page .mseg.wd-segmented .wd-segmented__item {
+  flex: none;
+  position: relative;
+  height: 40px;
+  padding: 0 14px;
+  background: var(--paper);
+  border-radius: 99px;
+  box-shadow: none;
+}
+page .mseg.wd-segmented .wd-segmented__item-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 38px;
+  font-size: 14px;
+  white-space: nowrap;
+  color: var(--sub);
+}
+page .mseg.wd-segmented .wd-segmented__item.is-active { background: var(--text); }
+page .mseg.wd-segmented .wd-segmented__item.is-active .wd-segmented__item-label {
+  color: var(--bg);
+  font-weight: 650;
+}
+page .mseg.wd-segmented .wd-segmented__slider {
+  display: none;
+}
+page .mseg.wd-segmented .mseg-n {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+page .mseg.wd-segmented .wd-segmented__item.is-active .mseg-n {
+  color: var(--bg);
+}
+
+/**
+ * 低动效 / 简化视觉档：库组件的过渡各自带 transition，这里统一关掉。
+ *
+ * 和 tokens.css 里的 `--blur: none` 是同一个判据 —— 视觉降级要整块退，
+ * 不能只关掉最贵的那一项，否则「降级模式」看起来还是卡。
+ */
+html[data-perf='simple'] *,
+.perf-simple * {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+}

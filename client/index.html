@@ -15,6 +15,19 @@
       );
     </script>
     <title>NAS 同步</title>
+    <!-- 首屏（Vue 还没接管）先铺纸底色与浏览器外观：慢网络下 Vite 的 JS 要几百毫秒，
+         这段时间白屏是最容易让人觉得「App 很糙」的地方。启动动画随后接管同一块画面。 -->
+    <meta name="theme-color" content="#f1f4ea" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./static/app-icons/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="./static/app-icons/favicon-16.png" />
+    <link rel="apple-touch-icon" href="./static/app-icons/apple-touch-icon.png" />
+    <style>
+      html,
+      body {
+        background: #f1f4ea;
+      }
+    </style>
     <!--preload-links-->
     <!--app-context-->
   </head>

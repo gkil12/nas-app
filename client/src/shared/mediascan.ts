@@ -16,6 +16,15 @@
 export interface RawMediaEntry {
   /** 稳定标识：Android 用 MediaStore 的 _ID，iOS 用 PHAsset.localIdentifier */
   id: string;
+  /**
+   * 绝对文件路径（Android 的 `_data` 列）。
+   *
+   * 存在的理由是调试出来的：`resolver.openInputStream(content://media/external/images/media/<id>)`
+   * 在这台机器上**返回 null 而不是抛异常**，于是「按 id 读字节」「按 id 出缩略图」
+   * 两条路同时静默失败，界面上只有空白格子加一句「源文件已不存在」。
+   * 而同一条记录用 `_data` 拿到的绝对路径可以正常 `FileInputStream` 打开。
+   */
+  dataPath?: string;
   /** 平台给的文件名。可能为空（iOS 在某些权限下不给） */
   name?: string;
   size?: number;

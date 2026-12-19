@@ -1,8 +1,10 @@
 import type { LedgerStorage } from '../shared/ledger';
-import type { ConnectionProfile, AddressMode } from '../core/connection';
+import { normalizeRoutes, type ConnectionProfile, type AddressMode } from '../core/linkLayer';
 import { DEFAULT_FAMILY_POLICY, type FamilyPolicy } from '../shared/familyConfig';
 import type { TargetMap } from '../shared/plan';
 import type { PerfMode } from '../shared/perf';
+import { DEFAULT_UI_THEME, normalizeUiTheme, type UiThemePrefs } from '../shared/uiTheme';
+import { normalizeResume, type ResumePoint } from '../shared/resume';
 
 /**
  * 本地持久化 —— 走 uni 的 storage，H5 端落在 localStorage，App 端落在原生偏好存储。
@@ -24,10 +26,15 @@ export const KEYS = {
   crypto: 'nas.crypto.v1',
   dirHandles: 'nas.dirHandles.v1',
   appearance: 'nas.appearance.v1',
+  uiTheme: 'nas.uiTheme.v1',
   /** 家庭配置的本地缓存（含 version）。服务端那份是唯一真相 */
   familyConfig: 'nas.familyConfig.v1',
   /** 管理员会话令牌。可吊销 + 有到期时间，见 stores/session.ts 的权衡说明 */
   session: 'nas.session.v1',
+  /** 上次听到哪儿了。只存路径与秒数，不含任何凭据 */
+  resume: 'nas.resume.v1',
+  /** 首次引导走完了没有。只影响首页那句入口文案，不参与连接判断 */
+  onboard: 'nas.onboard.v1',
 } as const;
 
 function readRaw(key: string): string | null {
@@ -79,15 +86,22 @@ function writeJson(key: string, value: unknown): void {
 
 export function loadProfile(): ConnectionProfile | null {
   const p = readJson<ConnectionProfile>(KEYS.profile);
-  if (!p || typeof p.lanUrl !== 'string') return null;
+  if (!p) return null;
+  const routes = normalizeRoutes(p.routes);
+  // 两条地址都是可选的：只填「出门用的」也必须能恢复 —— 有些人（或在外面配的人）
+  // 手上只有公网地址，旧版这里要求 lanUrl 是字符串，会把这种档案整条丢掉。
+  if (typeof p.lanUrl !== 'string' && typeof p.wanUrl !== 'string' && routes.length === 0) return null;
+  const modes: AddressMode[] = ['lan', 'wan', 'ipv6', 'p2p', 'tailscale', 'cloudflare', 'relay'];
+  const preferred = modes.includes(p.preferred as AddressMode) ? (p.preferred as AddressMode) : 'auto';
   return {
     id: p.id || 'default',
     name: p.name || '我的 NAS',
-    lanUrl: p.lanUrl,
+    lanUrl: typeof p.lanUrl === 'string' ? p.lanUrl : '',
     wanUrl: typeof p.wanUrl === 'string' ? p.wanUrl : '',
     token: typeof p.token === 'string' ? p.token : '',
-    preferred: p.preferred === 'lan' || p.preferred === 'wan' ? (p.preferred as AddressMode) : 'auto',
+    preferred,
     lastGoodUrl: typeof p.lastGoodUrl === 'string' ? p.lastGoodUrl : undefined,
+    routes,
   };
 }
 
@@ -161,6 +175,14 @@ export function loadAppearance(): AppearancePrefs {
 
 export function saveAppearance(prefs: AppearancePrefs): void {
   writeJson(KEYS.appearance, prefs);
+}
+
+export function loadUiTheme(): UiThemePrefs {
+  return normalizeUiTheme(readJson<Partial<UiThemePrefs>>(KEYS.uiTheme) ?? DEFAULT_UI_THEME);
+}
+
+export function saveUiTheme(prefs: UiThemePrefs): void {
+  writeJson(KEYS.uiTheme, normalizeUiTheme(prefs));
 }
 
 // —— 设备标识 ——
@@ -374,4 +396,49 @@ export function saveSession(session: StoredSession): void {
 
 export function clearSession(): void {
   removeRaw(KEYS.session);
+}
+
+// —— 续听点 ——
+
+/**
+ * 上次听到哪儿了。
+ *
+ * 校验逻辑在 `shared/resume.ts`（纯函数、有单测），这里只负责读写的容错：
+ * 坏值当没有，读不出来就让播放器像往常一样从空开始 —— 冷启动卡在
+ * 「恢复上次播放」上，比丢掉续听点糟得多。
+ */
+export function loadResume(): ResumePoint | null {
+  return normalizeResume(readJson<unknown>(KEYS.resume));
+}
+
+export function saveResume(point: ResumePoint): void {
+  writeJson(KEYS.resume, point);
+}
+
+export function clearResume(): void {
+  removeRaw(KEYS.resume);
+}
+
+/**
+ * 首次引导走完了没有。
+ *
+ * 只认 `'1'`：读不到、读坏了、被别的东西写脏了，一律当「没走过」——
+ * 多弹一次引导只是多一次点击，漏弹则会让新用户永远看不到入口。
+ * 这个标记不参与连接判断，用户跳过引导也照样能正常用。
+ */
+export function loadOnboarded(): boolean {
+  return readRaw(KEYS.onboard) === '1';
+}
+
+export function markOnboarded(): void {
+  writeRaw(KEYS.onboard, '1');
+}
+
+export function clearOnboarded(): void {
+  removeRaw(KEYS.onboard);
+}
+
+/** Remove the retired Shiguang-only admin token once clients upgrade to NAS sessions. */
+export function clearLegacyGuestInboxSession(): void {
+  removeRaw('nas.guestInboxSession.v1');
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { onShow } from '@dcloudio/uni-app';
+import { onHide, onShow, onUnload } from '@dcloudio/uni-app';
 import AppHeader from '../../components/AppHeader.vue';
 import TabBar from '../../components/TabBar.vue';
 import PillSwitch from '../../components/PillSwitch.vue';
@@ -9,9 +9,12 @@ import { useSettingsStore } from '../../stores/settings';
 import { useTasksStore } from '../../stores/tasks';
 import { useAppearanceStore } from '../../stores/appearance';
 import { useSessionStore } from '../../stores/session';
-import { describeProbe } from '../../core/connection';
+import { describeProbe, MODE_LABEL } from '../../core/linkLayer';
+import { startupGate } from '../../core/ready';
 import { formatBytes, formatCount, formatRelative } from '../../shared/human';
 import { maskUrl } from '../../shared/mask';
+import { checkAppUpdate, installRelease, ignoreRelease, clearIgnoredRelease, CURRENT_APP_VERSION } from '../../platform/app-update';
+import type { AppRelease } from '../../shared/appUpdate';
 import { clearDiagErrors, diagErrors, probeEnv, type DiagError, type EnvProbe } from '../../shared/diag';
 import type { PerfMode } from '../../shared/perf';
 import type { ConflictPolicy, DedupMode, ServerSettings, TrashItem } from '../../api/types';
@@ -30,6 +33,12 @@ const settings = useSettingsStore();
 const tasks = useTasksStore();
 const appearance = useAppearanceStore();
 const session = useSessionStore();
+const updateRelease = ref<AppRelease | null>(null);
+const updateChecking = ref(false);
+const updateProgress = ref(0);
+const updateMessage = ref('');
+const updateBusy = ref(false);
+const updateCheckVersion = ref(0);
 
 /**
  * 外观三档。
@@ -55,8 +64,26 @@ const limitOptions: { value: number; label: string }[] = [
 ];
 
 const server = ref<ServerSettings | null>(null);
+const startupPending = ref(!startupGate.isOpen);
+const startupNotice = ref('');
 const showDiag = ref(false);
 const probing = ref(false);
+let retryRefresh: (() => void) | null = null;
+let retryTrash: (() => void) | null = null;
+let refreshVersion = 0;
+let trashVersion = 0;
+
+function retryWhenStartupOpens(slot: 'refresh' | 'trash', task: () => void): void {
+  const current = slot === 'refresh' ? retryRefresh : retryTrash;
+  current?.();
+  const unsubscribe = startupGate.onOpen(() => {
+    if (slot === 'refresh') retryRefresh = null;
+    else retryTrash = null;
+    task();
+  });
+  if (slot === 'refresh') retryRefresh = unsubscribe;
+  else retryTrash = unsubscribe;
+}
 
 /**
  * 诊断区要显示的「环境事实」与最近异常。
@@ -124,11 +151,39 @@ onShow(() => {
   void refresh();
   void loadTrash();
   refreshDiag();
+  void checkForAppUpdate();
 });
+function cancelLoads(): void {
+  showAddr.value = false;
+  refreshVersion++;
+  trashVersion++;
+  retryRefresh?.();
+  retryTrash?.();
+  retryRefresh = null;
+  retryTrash = null;
+}
+onHide(cancelLoads);
+onUnload(cancelLoads);
 
 async function refresh(): Promise<void> {
+  // 冷启动先等启动序列（见 `core/ready.ts`）：不等就会在还没连上时静默返回，
+  // 「服务器设置」与诊断区于是永远停在「未读取」，除非手动重进本页
+  const version = ++refreshVersion;
+  retryRefresh?.();
+  retryRefresh = null;
+  startupPending.value = !startupGate.isOpen;
+  startupNotice.value = '';
+  const ready = await startupGate.wait();
+  if (version !== refreshVersion) return;
+  if (ready === 'timeout' && !startupGate.isOpen) {
+    startupNotice.value = '正在连接 NAS，请稍候…';
+    retryWhenStartupOpens('refresh', () => { void refresh(); });
+    return;
+  }
+  startupPending.value = false;
   if (!connection.client) return;
-  server.value = await connection.client.getSettings().catch(() => null);
+  const next = await connection.client.getSettings().catch(() => null);
+  if (version === refreshVersion) server.value = next;
 }
 
 const profile = computed(() => settings.profile);
@@ -143,6 +198,7 @@ const maskedToken = computed(() => {
 
 const lanText = computed(() => describeProbe(connection.lanProbe));
 const wanText = computed(() => describeProbe(connection.wanProbe));
+const extraProbes = computed(() => connection.probes.filter((p) => p.mode !== 'lan' && p.mode !== 'wan'));
 
 /** 地址默认打码，点「显示完整地址」才还原。防肩窥 / 防截图泄出内网 IP 与端口 */
 const showAddr = ref(false);
@@ -175,6 +231,11 @@ const statusTone = computed(() => {
   return 'warn';
 });
 
+const connectionLabel = computed(() => {
+  if (startupPending.value || connection.status === 'connecting') return '正在连接';
+  return connection.online ? '已连接' : '未连接';
+});
+
 const CONFLICT_LABELS: Record<ConflictPolicy, string> = {
   'keep-both': '保留两份',
   overwrite: '覆盖旧文件',
@@ -182,9 +243,9 @@ const CONFLICT_LABELS: Record<ConflictPolicy, string> = {
 };
 
 const CONFLICT_HINTS: Record<ConflictPolicy, string> = {
-  'keep-both': '同名时给新文件加后缀，两份都留着。最安全，也是默认。',
-  overwrite: '同名时用手机上的版本替换 NAS 上的。适合「手机是唯一真相」的用法。',
-  skip: '同名就不传。省时间，但 NAS 上的旧版本会一直留着。',
+  'keep-both': '给新文件加上后缀，保留原文件。',
+  overwrite: '用手机上的文件替换 NAS 上的同名文件。',
+  skip: '不上传同名文件，保留 NAS 上的版本。',
 };
 
 /**
@@ -202,20 +263,15 @@ const DEDUP_LABELS: Record<DedupMode, string> = {
 };
 
 const DEDUP_HINTS: Record<DedupMode, string> = {
-  content:
-    'NAS 上已经有同样内容的文件时，这一个就不存了，直接跳过。盘上永远只有一份，最省空间。' +
-    '代价是你选的目录里不会出现它（会告诉你它在哪里）。',
-  link:
-    '仍然在你选的目录里放一份，但和已有那份共用同一块磁盘空间（硬链接），不额外占容量。' +
-    '适合要求每个归档目录都完整、能独立翻看的情况。',
-  off: '不比对内容，照传。只有上面那条同名冲突策略起作用。',
+  content: '跳过已有内容，目标文件夹里不会再多一份。',
+  link: '在目标文件夹里保留一份，与原文件共用磁盘空间。',
+  off: '不比对文件内容，只按同名文件规则处理。',
 };
 
 const pendingCount = computed(() => tasks.stats.pending + tasks.stats.running);
 
 // —— NAS 回收站 ——
 //
-// 放在「本地数据」之后，因为它管的是 NAS 上的东西，不是手机上的。
 // 恢复与永久删除的确认强度刻意不同：恢复是往回捞，点错了再删一次就行；
 // 永久删除不可逆，必须二次确认，并把「多少个、多大」摆到用户眼前。
 
@@ -230,9 +286,20 @@ const trashAutoShown = ref(false);
 const trashSupported = computed(() => connection.ping?.features.trash === true);
 
 async function loadTrash(): Promise<void> {
+  // 同上：回收站区块要靠 `ping.features` 决定显示与否，冷启动时那个 ping 还没回来
+  const version = ++trashVersion;
+  retryTrash?.();
+  retryTrash = null;
+  const ready = await startupGate.wait();
+  if (version !== trashVersion) return;
+  if (ready === 'timeout' && !startupGate.isOpen) {
+    retryWhenStartupOpens('trash', () => { void loadTrash(); });
+    return;
+  }
   if (!connection.client || !trashSupported.value) return;
   try {
     const r = await connection.client.listTrash();
+    if (version !== trashVersion) return;
     trashItems.value = r.items;
     trashMeta.value = { count: r.count, totalBytes: r.totalBytes, retentionDays: r.retentionDays };
     if (!trashAutoShown.value && r.count > 0) {
@@ -240,7 +307,7 @@ async function loadTrash(): Promise<void> {
       trashAutoShown.value = true;
     }
   } catch {
-    trashItems.value = [];
+    if (version === trashVersion) trashItems.value = [];
   }
 }
 
@@ -363,6 +430,14 @@ function openAdmin(): void {
   showPwd.value = true;
 }
 
+function recoverPassword(): void {
+  if (pwdBusy.value) return;
+  pwd.value = '';
+  pwdError.value = '';
+  uni.hideKeyboard();
+  uni.navigateTo({ url: '/pages/admin-recovery/index' });
+}
+
 async function submitPwd(): Promise<void> {
   if (!pwd.value) return;
   pwdBusy.value = true;
@@ -378,6 +453,53 @@ async function submitPwd(): Promise<void> {
     uni.showToast({ title: '已进入管理员模式', icon: 'none' });
   } finally {
     pwdBusy.value = false;
+  }
+}
+
+// —— 改管理员密码 ——
+//
+// 服务端 `/api/v1/admin/password` 一直是有的（首次设置 + 修改都在里面），只是 App 里没有入口，
+// 于是「密码想换一个」只能去服务器改配置重启。这里补上界面，并把服务端的两条规则原样暴露给用户：
+//   - 已设过密码 → 必须给旧密码（防止「会话还开着」就能换掉）；
+//   - 新密码强度由服务端判（`checkPasswordStrength`），前端只做两次一致与空值这种即时校验。
+const showPwdChange = ref(false);
+const pwdOld = ref('');
+const pwdNew = ref('');
+const pwdNew2 = ref('');
+const pwdChangeError = ref('');
+const pwdChangeBusy = ref(false);
+
+function openPwdChange(): void {
+  pwdOld.value = '';
+  pwdNew.value = '';
+  pwdNew2.value = '';
+  pwdChangeError.value = '';
+  showPwdChange.value = true;
+}
+
+async function submitPwdChange(): Promise<void> {
+  if (!pwdNew.value) {
+    pwdChangeError.value = '请输入新密码';
+    return;
+  }
+  if (pwdNew.value !== pwdNew2.value) {
+    pwdChangeError.value = '两次输入不一致';
+    return;
+  }
+  if (!connection.client) {
+    pwdChangeError.value = '还没连上 NAS';
+    return;
+  }
+  pwdChangeBusy.value = true;
+  pwdChangeError.value = '';
+  try {
+    const r = await connection.client.setAdminPassword(pwdNew.value, pwdOld.value || undefined);
+    showPwdChange.value = false;
+    uni.showToast({ title: r.changed ? '密码已更新' : '密码已设置', icon: 'none' });
+  } catch (e) {
+    pwdChangeError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    pwdChangeBusy.value = false;
   }
 }
 
@@ -399,6 +521,11 @@ function openStats(): void {
 
 function openBrowse(): void {
   uni.navigateTo({ url: '/pages/browse/index' });
+}
+
+function openNasPhotos(): void {
+  // 「云相册」现在是 tabBar 页：navigateTo 会直接报错，只能 switchTab。
+  uni.switchTab({ url: '/pages/nas-gallery/index', fail: () => uni.reLaunch({ url: '/pages/nas-gallery/index' }) });
 }
 
 function openDevices(): void {
@@ -434,15 +561,16 @@ function openDuplicates(): void {
  * 「pages.json 注册了、入口忘了加 v-if」这种只能在改 URL 时才发现的漏。
  */
 const ALL_ENTRIES = [
-  { key: 'members', group: 'family', icon: '☺', label: '家庭成员', hint: '每位家人能写 NAS 上的哪个文件夹', go: openMembers, adminOnly: true },
-  { key: 'devices', group: 'family', icon: '⛨', label: '设备与令牌', hint: '管理哪些手机能连你的 NAS', go: openDevices, adminOnly: true },
-  { key: 'family', group: 'family', icon: '⌂', label: '家庭配置', hint: '全家备份到哪、什么时候传', go: openFamilyConfig, adminOnly: true },
-  { key: 'stats', group: 'transfer', icon: '◔', label: '统计', hint: '存了多少、都是什么、哪台设备传的', go: openStats, adminOnly: true },
+  { key: 'photos', group: 'transfer', icon: 'media', label: '云相册', hint: '查看已备份的照片和视频', go: openNasPhotos, adminOnly: false },
+  { key: 'members', group: 'family', label: '家庭成员', hint: '分配每位家人的文件夹权限', go: openMembers, adminOnly: true },
+  { key: 'devices', group: 'family', label: '设备与令牌', hint: '管理允许连接的设备', go: openDevices, adminOnly: true },
+  { key: 'family', group: 'family', label: '家庭配置', hint: '设置备份位置和时间', go: openFamilyConfig, adminOnly: true },
+  { key: 'stats', group: 'transfer', label: '统计', hint: '按文件类型或设备查看用量', go: openStats, adminOnly: true },
   // 「浏览归档」副模式**保留**：看自己在 NAS 上的东西是方案 2.1 明确给家人的能力
-  { key: 'browse', group: 'transfer', icon: '⌕', label: '浏览归档', hint: '在 NAS 上按名字或类型找文件', go: openBrowse, adminOnly: false },
-  { key: 'duplicates', group: 'transfer', icon: '⧉', label: '重复文件清理', hint: '找出盘上内容相同的多份，只留一份', go: openDuplicates, adminOnly: true },
-  { key: 'contacts', group: 'transfer', icon: '☎', label: '通讯录备份', hint: '导出成 vCard 存到 NAS', go: openContacts, adminOnly: true },
-  { key: 'security', group: 'security', icon: '⌘', label: '安全与加密', hint: '上传前先在手机上加密', go: openSecurity, adminOnly: true },
+  { key: 'browse', group: 'transfer', icon: 'search', label: '浏览归档', hint: '按名称或类型查找文件', go: openBrowse, adminOnly: false },
+  { key: 'duplicates', group: 'transfer', label: '重复文件清理', hint: '查找内容相同的文件', go: openDuplicates, adminOnly: true },
+  { key: 'contacts', group: 'transfer', label: '通讯录备份', hint: '导出 vCard 到 NAS', go: openContacts, adminOnly: true },
+  { key: 'security', group: 'security', label: '安全与加密', hint: '上传前先在手机上加密', go: openSecurity, adminOnly: true },
 ];
 
 /**
@@ -462,7 +590,7 @@ const GROUP_LABEL: Record<EntryGroup, string> = {
 };
 
 /**
- * 主模式按 4 组分列；副模式只剩下「浏览归档」一项，再分组只会多出一堆空标题。
+ * 主模式按组分列；副模式只保留「云相册」和「浏览归档」。
  *
  * `adminOnly` 与分组都写在数据里、而不是散在模板的 `v-if` 上：
  * 这样「哪一页对哪个模式可见」「它属于哪一组」各自只有一处定义，
@@ -471,7 +599,7 @@ const GROUP_LABEL: Record<EntryGroup, string> = {
 const ENTRY_GROUPS = computed(() => {
   const visible = ALL_ENTRIES.filter((e) => session.isAdmin || !e.adminOnly);
   if (!session.isAdmin) {
-    return [{ key: 'all', label: '更多功能', items: visible }];
+    return [{ key: 'all', label: '我的文件', items: visible }];
   }
   return GROUP_ORDER.map((g) => ({
     key: g as string,
@@ -550,6 +678,7 @@ function openQueue(): void {
 // 同名冲突、内容去重、账本、外观这些「不改也能正常用」的选项默认收起，
 // 避免第一次打开「我的」页就被一整屏开关劝退。
 const showAdvanced = ref(false);
+const showPreferences = ref(false);
 
 function toggleAdvanced(): void {
   showAdvanced.value = !showAdvanced.value;
@@ -563,51 +692,96 @@ function toggleAdvanced(): void {
 /** 连接详情折叠：默认收起 */
 const showConnDetail = ref(false);
 
+function toggleConnection(): void {
+  if (startupPending.value) return;
+  showConnDetail.value = !showConnDetail.value;
+  if (!showConnDetail.value) showAddr.value = false;
+}
+
 /** 服务器能力折叠：默认收起 */
 const showServerInfo = ref(false);
+
+async function checkForAppUpdate(force = false): Promise<void> {
+  const version = ++updateCheckVersion.value;
+  updateChecking.value = true;
+  updateMessage.value = '';
+  try {
+    const result = await checkAppUpdate();
+    if (version !== updateCheckVersion) return;
+    updateRelease.value = result.release && (!result.ignored || force) ? result.release : null;
+    if (force && !result.release) updateMessage.value = '当前已是最新版本';
+    else if (result.ignored && !force) updateMessage.value = '';
+  } catch (error) {
+    if (version === updateCheckVersion && force) updateMessage.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (version === updateCheckVersion) updateChecking.value = false;
+  }
+}
+
+function skipAppUpdate(): void {
+  if (!updateRelease.value) return;
+  ignoreRelease(updateRelease.value.version);
+  updateRelease.value = null;
+  updateMessage.value = '已忽略此版本，可随时手动检查';
+}
+
+async function installAppUpdate(): Promise<void> {
+  const release = updateRelease.value;
+  if (!release || updateBusy.value) return;
+  updateBusy.value = true;
+  updateProgress.value = 0;
+  updateMessage.value = '正在下载更新…';
+  try {
+    await installRelease(release, (progress) => { updateProgress.value = progress; });
+    clearIgnoredRelease();
+    updateMessage.value = '系统安装程序已打开，请按提示完成更新';
+  } catch (error) {
+    updateMessage.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    updateBusy.value = false;
+  }
+}
 </script>
 
 <template>
-  <view class="page">
+  <view class="page settings-page">
     <view class="body">
       <AppHeader
-        title="我的"
-        :subtitle="settings.isApp ? 'App 端' : '网页端'"
+        :title="session.isAdmin ? '我的' : '设置'"
         action="⟳"
         action-label="刷新"
         @action="reprobe"
       />
 
       <!-- ① 连接 -->
-      <view class="sect">
-        NAS 连接
-        <view class="sect-actions">
-          <text class="more" @tap="showConnDetail = !showConnDetail">
-            {{ showConnDetail ? '收起详情' : '详情' }}
-          </text>
-          <text v-if="session.isAdmin" class="more" @tap="openConnect">连接设置</text>
+      <view
+        class="connection-summary"
+        :class="[statusTone, { connected: !startupPending && connection.online }]"
+        :role="startupPending ? 'status' : 'button'"
+        :aria-label="`家庭 NAS ${connectionLabel}，${startupPending ? '正在读取配置' : showConnDetail ? '收起连接详情' : '展开连接详情'}`"
+        :aria-expanded="showConnDetail"
+        @tap="toggleConnection"
+      >
+        <view class="device-copy">
+          <view class="device-status"><view class="status-dot" />{{ connectionLabel }}</view>
+          <view class="device-name">家庭 NAS</view>
+          <view v-if="startupPending" class="device-route">{{ startupNotice || '正在读取家庭配置…' }}</view>
+          <view v-else-if="connection.online" class="device-route">
+            {{ connection.modeLabel }} · <text class="latency">{{ connection.latencyMs }} ms</text>
+          </view>
+          <view v-else class="device-route">{{ connection.message || '还没有配置 NAS 地址' }}</view>
+        </view>
+        <image class="server-art" src="/static/art/device.svg" mode="aspectFit" aria-hidden="true" />
+        <view v-if="!startupPending" class="conn-detail" aria-hidden="true">
+          <view class="earrow" :class="{ open: showConnDetail }" />
         </view>
       </view>
 
-      <view class="banner" :class="statusTone">
-        <text class="ico">{{ connection.online ? '✓' : '!' }}</text>
-        <view style="flex: 1; min-width: 0">
-          <view class="t">{{ connection.online ? '已连接' : '未连接' }}</view>
-          <view class="d">{{ connection.message || '还没有配置 NAS 地址' }}</view>
-        </view>
-      </view>
-
-      <template v-if="showConnDetail">
-      <view class="rows" style="margin-top: 12px">
+      <view v-if="showConnDetail" class="connection-details">
+      <view class="rows">
         <view class="kv-row">
           <text class="k">当前地址</text>
           <text class="v">{{ activeUrlText }}</text>
-        </view>
-        <view class="kv-row">
-          <text class="k">链路</text>
-          <text class="v">
-            {{ connection.online ? `${connection.modeLabel} · ${connection.latencyMs} ms` : '—' }}
-          </text>
         </view>
         <view class="kv-row">
           <text class="k">内网地址</text>
@@ -621,7 +795,13 @@ const showServerInfo = ref(false);
             {{ wanUrlText }} · {{ wanText.text }}
           </text>
         </view>
-        <view class="addr-toggle" @tap="toggleAddr">
+        <view v-for="p in extraProbes" :key="p.mode" class="kv-row">
+          <text class="k">{{ MODE_LABEL[p.mode] }}</text>
+          <text class="v" :class="describeProbe(p).tone === 'bad' ? 'bad' : ''">
+            {{ describeProbe(p).text }}
+          </text>
+        </view>
+        <view class="addr-toggle" role="button" :aria-pressed="showAddr" @tap="toggleAddr">
           <text>{{ showAddr ? '隐藏完整地址' : '显示完整地址' }}</text>
         </view>
         <view class="kv-row">
@@ -634,28 +814,28 @@ const showServerInfo = ref(false);
         </view>
       </view>
 
-      <view class="note" style="margin-top: 12px">
-        两个地址会并发探测，谁先应答用谁。内网与公网耗时接近时选内网——
-        不消耗手机流量，也不受家宽上行带宽限制。上面显示的就是这次实际走的那条。
+      <view class="note">内外网响应时间接近时，优先使用内网。</view>
+      <view class="btn ghost" role="button" :aria-disabled="probing" @tap="reprobe">
+        {{ probing ? '正在探测…' : '重新探测地址' }}
       </view>
-
-      <view class="btn ghost" style="margin-top: 12px" @tap="reprobe">
-        {{ probing ? '正在探测…' : '重新探测两个地址' }}
       </view>
-      </template>
 
       <!-- ② 服务器 -->
+      <view v-if="connection.ping || session.isAdmin" class="sect">
+        NAS 管理
+        <text v-if="session.isAdmin" class="more" role="button" @tap="openConnect">连接设置</text>
+      </view>
       <template v-if="connection.ping">
-        <view class="sect">
-          服务器
-          <text class="more" @tap="showServerInfo = !showServerInfo">{{ showServerInfo ? '收起' : '展开' }}</text>
-        </view>
-        <template v-if="showServerInfo">
-        <view class="rows">
-          <view class="kv-row">
-            <text class="k">服务</text>
-            <text class="v">{{ connection.ping.service }} {{ connection.ping.version }}</text>
+        <view class="entry settings-toggle" role="button" :aria-expanded="showServerInfo" @tap="showServerInfo = !showServerInfo">
+          <view class="eico"><image class="action-symbol" src="/static/nav/server.svg" aria-hidden="true" /></view>
+          <view class="emain">
+            <view class="en">服务器信息</view>
+            <view class="em">{{ connection.ping.service }} {{ connection.ping.version }}</view>
           </view>
+          <view class="earrow" :class="{ open: showServerInfo }" aria-hidden="true" />
+        </view>
+        <view v-if="showServerInfo" class="server-details">
+        <view class="rows">
           <view class="kv-row">
             <text class="k">分片大小</text>
             <text class="v">{{ formatBytes(connection.ping.chunkSize) }}</text>
@@ -674,7 +854,7 @@ const showServerInfo = ref(false);
           </view>
         </view>
 
-        <view class="chips" style="margin-top: 12px">
+        <view class="chips capabilities">
           <view class="chip" :class="connection.ping.features.instantUpload ? 'on' : 'offchip'">
             秒传 {{ connection.ping.features.instantUpload ? '已开' : '不支持' }}
           </view>
@@ -691,7 +871,42 @@ const showServerInfo = ref(false);
             回收站 {{ connection.ping.features.trash ? '已开' : '不支持' }}
           </view>
         </view>
-        </template>
+        </view>
+      </template>
+
+      <!-- 回收站按成员隔离，家庭成员也能管理自己的条目。 -->
+      <template v-if="trashSupported">
+        <view class="entry settings-toggle" role="button" :aria-expanded="showTrash" @tap="toggleTrash">
+          <view class="eico"><image class="action-symbol" src="/static/nav/trash.svg" aria-hidden="true" /></view>
+          <view class="emain">
+            <view class="en">回收站</view>
+            <view class="em">{{ trashMeta ? `${trashMeta.count} 项 · 保留 ${trashMeta.retentionDays} 天` : '查看可恢复的文件' }}</view>
+          </view>
+          <view class="earrow" :class="{ open: showTrash }" aria-hidden="true" />
+        </view>
+        <view v-if="showTrash" class="trash-details">
+          <view v-if="!trashItems.length" class="note">
+            {{ trashMeta ? '没有可恢复的文件。' : '暂未读取到回收站内容。' }}
+          </view>
+          <template v-else>
+            <view class="rows">
+              <view v-for="t in trashItems" :key="t.id" class="row">
+                <view class="main">
+                  <view class="n">{{ t.name }}</view>
+                  <view class="m">
+                    {{ formatBytes(t.size) }} · {{ formatRelative(t.deletedAt) }}删除 ·
+                    {{ daysLeft(t.purgeAt) }} 天后自动清理
+                  </view>
+                </view>
+                <view class="tacts">
+                  <text v-if="connection.ping?.features.trashRestore" class="tact" role="button" @tap="restoreItem(t.id)">恢复</text>
+                  <text class="tact danger" role="button" @tap="purgeItem(t)">删除</text>
+                </view>
+              </view>
+            </view>
+            <view class="btn ghost danger-ghost" role="button" @tap="emptyTrash">清空回收站</view>
+          </template>
+        </view>
       </template>
 
       <!--
@@ -701,12 +916,41 @@ const showServerInfo = ref(false);
         「家庭配置」里定一次，全家人继承。
       -->
       <template v-if="session.isAdmin">
+      <view class="sect">系统</view>
+      <view class="entry update-entry" role="button" :aria-disabled="updateChecking || updateBusy" @tap="checkForAppUpdate(true)">
+        <view class="emain">
+          <view class="en">应用更新</view>
+          <view class="em">当前版本 {{ CURRENT_APP_VERSION }} · {{ updateChecking ? '正在检查 GitHub Releases…' : updateMessage || '检查稳定版更新' }}</view>
+        </view>
+        <view class="earrow" :class="{ open: updateRelease }" aria-hidden="true" />
+      </view>
+      <view v-if="updateRelease" class="update-card">
+        <view class="update-title">{{ updateRelease.name }} <text class="update-version">v{{ updateRelease.version }}</text></view>
+        <view class="update-meta">{{ updateRelease.apkName }}<template v-if="updateRelease.apkSize"> · {{ formatBytes(updateRelease.apkSize) }}</template></view>
+        <scroll-view v-if="updateRelease.notes" class="update-notes" scroll-y>
+          <text>{{ updateRelease.notes }}</text>
+        </scroll-view>
+        <view v-if="updateBusy" class="update-progress">正在下载 APK：{{ Math.round(updateProgress) }}%</view>
+        <view class="update-actions">
+          <view class="btn primary" :class="{ disabled: updateBusy }" role="button" @tap="installAppUpdate">{{ updateBusy ? '正在下载…' : '下载并安装' }}</view>
+          <view class="btn ghost" :class="{ disabled: updateBusy }" role="button" @tap="skipAppUpdate">忽略此版本</view>
+        </view>
+        <view class="update-hint">更新包来自 GitHub 官方 Release。Android 会由系统确认安装；若系统禁止安装，请允许 NAS 同步安装未知应用。</view>
+      </view>
+      <view class="entry" role="button" :aria-expanded="showPreferences" @tap="showPreferences = !showPreferences">
+        <view class="emain">
+          <view class="en">备份偏好</view>
+          <view class="em">自动同步、上传限速与高级设置</view>
+        </view>
+        <view class="earrow" :class="{ open: showPreferences }" aria-hidden="true" />
+      </view>
+      <view v-if="showPreferences" class="preferences">
       <view class="sect">自动同步的条件</view>
       <view class="rows">
         <view class="row">
           <view class="main">
             <view class="n">仅 WiFi 下自动同步</view>
-            <view class="m">避免在移动网络下自动开跑，吃掉流量</view>
+            <view class="m">避免使用移动数据</view>
           </view>
           <PillSwitch
             :model-value="settings.policy.wifiOnly"
@@ -716,7 +960,7 @@ const showServerInfo = ref(false);
         <view class="row">
           <view class="main">
             <view class="n">仅充电时自动同步</view>
-            <view class="m">大批量备份很耗电，插上电再跑更合适</view>
+            <view class="m">减少批量备份时的电量消耗</view>
           </view>
           <PillSwitch
             :model-value="settings.policy.chargingOnly"
@@ -738,16 +982,13 @@ const showServerInfo = ref(false);
           {{ opt.label }}
         </view>
       </view>
-      <view class="note" style="margin-top: 10px">
-        选「不限」会尽量吃满上行带宽，备份最快，但可能让家人看视频卡顿；
-        上传不急的话，选一个较低的档位，给家里的网留点余量。
-      </view>
+      <view class="note">限制上传速度，可以为其他设备留出带宽。</view>
 
       <!-- 高级设置：默认收起。小白上手只需要上面的连接与同步条件，
            冲突策略、去重、账本、外观这些「不改也完全能正常用」的选项收起来 -->
-      <view class="sect">
+      <view class="sect" role="button" :aria-expanded="showAdvanced" @tap="toggleAdvanced">
         高级设置
-        <text class="more" @tap="toggleAdvanced">{{ showAdvanced ? '收起' : '展开' }}</text>
+        <text class="more">{{ showAdvanced ? '收起' : '展开' }}</text>
       </view>
       <template v-if="showAdvanced">
         <!-- 更多同步选项：默认收起。这几个开关不改也不影响日常备份 -->
@@ -756,7 +997,7 @@ const showServerInfo = ref(false);
           <view class="row">
             <view class="main">
               <view class="n">仅前台时同步</view>
-              <view class="m">最省电，但切出去就停。只在意外发现耗电时打开</view>
+              <view class="m">切到后台就暂停同步</view>
             </view>
             <PillSwitch
               :model-value="settings.policy.foregroundOnly"
@@ -766,7 +1007,7 @@ const showServerInfo = ref(false);
           <view class="row">
             <view class="main">
               <view class="n">保留相册结构</view>
-              <view class="m">落点选「按相册名」时才会用到这个开关</view>
+              <view class="m">仅在按相册名归档时生效</view>
             </view>
             <PillSwitch
               :model-value="settings.policy.keepAlbumStructure"
@@ -776,10 +1017,7 @@ const showServerInfo = ref(false);
           <view class="row">
             <view class="main">
               <view class="n">手机删除时同步删 NAS</view>
-              <view class="m">
-                默认关闭。NAS 是<text class="hl">归档</text>不是镜像——手机上的误删不该波及备份，
-                这条建议一直关着
-              </view>
+              <view class="m">建议保持关闭，避免误删 NAS 上的备份</view>
             </view>
             <PillSwitch
               :model-value="settings.policy.mirrorDeletes"
@@ -801,9 +1039,9 @@ const showServerInfo = ref(false);
             {{ CONFLICT_LABELS[p] }}
           </view>
         </view>
-        <view class="note" style="margin-top: 10px">
+        <view class="note">
           <template v-if="server">{{ CONFLICT_HINTS[server.conflictPolicy] }}</template>
-          <template v-else>连上 NAS 之后才能看到当前策略。这个开关存在服务端，所有设备共用。</template>
+          <template v-else>连接 NAS 后可查看所有设备共用的规则。</template>
         </view>
 
         <!-- 重复内容怎么办 -->
@@ -819,10 +1057,10 @@ const showServerInfo = ref(false);
             {{ DEDUP_LABELS[m] }}
           </view>
         </view>
-        <view class="note" style="margin-top: 10px">
-          <template v-if="!server">连上 NAS 之后才能看到当前策略。这个开关存在服务端，所有设备共用。</template>
+        <view class="note">
+          <template v-if="!server">连接 NAS 后可查看所有设备共用的规则。</template>
           <template v-else-if="connection.ping && connection.ping.features.contentDedup === false">
-            这台 NAS 上的服务端版本较旧，还不支持内容去重。升级服务端之后这里才有用。
+            请升级 NAS 服务端以使用内容去重。
           </template>
           <template v-else>{{ DEDUP_HINTS[server.dedupMode ?? 'content'] }}</template>
         </view>
@@ -847,10 +1085,7 @@ const showServerInfo = ref(false);
           </view>
         </view>
 
-        <view class="note" style="margin-top: 12px">
-          账本记录每份内容的大小、修改时间和内容指纹，是「这次要不要重传、要不要重算哈希」
-          的唯一依据。它只影响判断速度，不影响正确性——删掉它，NAS 上的文件一个都不会少。
-        </view>
+        <view class="note">清空本机账本后，下次同步会重新检查文件。NAS 上的备份不受影响。</view>
 
         <view class="btnrow" style="margin-top: 12px">
           <view class="btn ghost" :class="{ disabled: !pendingCount }" @tap="clearPending">
@@ -875,74 +1110,24 @@ const showServerInfo = ref(false);
           </view>
         </view>
         <view class="note">
-          当前是<text class="hl">{{ appearance.simplified ? '简化效果' : '完整效果' }}</text
-          >——{{ appearance.reason }}。磨玻璃卡片更通透，但要每帧做一次背景模糊；
-          换成简化会把玻璃改为不透明纯色底，滚动更稳。自动档只在内存小于 4 GB 或
-          Android 10 以下时才会自己降级；长列表滚动期间两种效果都会临时收一下模糊，
-          停手就恢复。
+          {{ appearance.simplified ? '简化效果' : '完整效果' }} · {{ appearance.reason }}
         </view>
       </template>
-      </template>
-
-      <!--
-        ⑥ NAS 回收站 —— **副模式保留**（决策 D2）。
-        数据恢复是刚需，而越权风险为零：回收站接口本来就按 owner 隔离，
-        家人只会看到自己的条目、只能恢复自己误删的。
-        「折」而不「删」，正是第一章那把尺子的用法。
-      -->
-      <template v-if="trashSupported">
-        <view class="sect">
-          NAS 回收站
-          <text class="more" @tap="toggleTrash">
-            {{ showTrash ? '收起' : `${trashMeta?.count ?? 0} 项 · ${formatBytes(trashMeta?.totalBytes ?? 0)}` }}
-          </text>
-        </view>
-
-        <template v-if="showTrash">
-          <view v-if="!trashItems.length" class="note">
-            现在没有可恢复的文件。在 NAS 上删掉的内容会先来这里放
-            {{ trashMeta?.retentionDays ?? 30 }} 天。
-          </view>
-          <template v-else>
-            <view class="rows">
-              <view v-for="t in trashItems" :key="t.id" class="row">
-                <view class="main">
-                  <view class="n">{{ t.name }}</view>
-                  <view class="m">
-                    {{ formatBytes(t.size) }} · {{ formatRelative(t.deletedAt) }}删除 ·
-                    {{ daysLeft(t.purgeAt) }} 天后自动清理
-                  </view>
-                </view>
-                <view class="tacts">
-                  <text
-                    v-if="connection.ping?.features.trashRestore"
-                    class="tact"
-                    @tap="restoreItem(t.id)"
-                  >
-                    恢复
-                  </text>
-                  <text class="tact danger" @tap="purgeItem(t)">删除</text>
-                </view>
-              </view>
-            </view>
-            <view class="btn ghost danger-ghost" style="margin-top: 12px" @tap="emptyTrash">
-              清空回收站
-            </view>
-          </template>
-        </template>
-
-        <view v-else class="note">
-          NAS 上删掉的文件会先放进回收站，保留 {{ trashMeta?.retentionDays ?? 30 }} 天再自动清理。
-          展开可以逐个恢复。
-        </view>
-      </template>
-
-      <!-- ⑦ 诊断（副模式隐藏：运维信息对家人没有意义，出问题时也读不懂） -->
-      <view v-if="session.isAdmin" class="sect">
-        诊断
-        <text class="more" @tap="toggleDiag">{{ showDiag ? '收起' : '展开' }}</text>
       </view>
-      <view v-if="showDiag && session.isAdmin" class="card pad">
+      </template>
+
+      <!-- ⑦ 管理员密码 -->
+      <view v-if="session.isAdmin" class="entry" role="button" @tap="openPwdChange">
+        <view class="emain"><view class="en">修改管理员密码</view></view>
+        <view class="earrow" aria-hidden="true" />
+      </view>
+
+      <!-- ⑧ 诊断（副模式隐藏：运维信息对家人没有意义，出问题时也读不懂） -->
+      <view v-if="session.isAdmin" class="entry" role="button" :aria-expanded="showDiag" @tap="toggleDiag">
+        <view class="emain"><view class="en">诊断</view></view>
+        <view class="earrow" :class="{ open: showDiag }" aria-hidden="true" />
+      </view>
+      <view v-if="showDiag && session.isAdmin" class="diagnostics">
         <view class="kv">
           <text>连接状态</text>
           <text class="v">{{ connection.status }}</text>
@@ -968,7 +1153,7 @@ const showServerInfo = ref(false);
           </view>
           <view class="kv">
             <text>出错地址</text>
-            <text class="v mono">{{ connection.lastError.baseUrl }}</text>
+            <text class="v mono">{{ showAddr ? connection.lastError.baseUrl : maskUrl(connection.lastError.baseUrl) }}</text>
           </view>
           <view v-if="connection.lastError.detail" class="rawbox">
             <text class="rawlabel">原始响应片段</text>
@@ -1018,7 +1203,7 @@ const showServerInfo = ref(false);
         </view>
       </view>
 
-      <!-- ⑦ 功能入口（主模式按 4 组分列，副模式只余一项） -->
+      <!-- 功能入口 -->
       <!--
         主模式有 8 个二级页，平铺成一长条「更多功能」等于没分组：
         管理员要找「设备与令牌」得先在一堆同款行里读一遍。
@@ -1030,14 +1215,16 @@ const showServerInfo = ref(false);
       -->
       <template v-for="g in ENTRY_GROUPS" :key="g.key">
         <view class="sect">{{ g.label }}</view>
-        <view class="rows">
-          <view v-for="e in g.items" :key="e.key" class="entry" @tap="e.go()">
-            <text class="eico">{{ e.icon }}</text>
+        <view class="entry-list">
+          <view v-for="e in g.items" :key="e.key" class="entry" role="button" @tap="e.go()">
+            <view v-if="!session.isAdmin && e.icon" class="eico">
+              <image class="action-symbol" :src="`/static/nav/${e.icon}.svg`" aria-hidden="true" />
+            </view>
             <view class="emain">
               <view class="en">{{ e.label }}</view>
               <view class="em">{{ e.hint }}</view>
             </view>
-            <text class="earrow">›</text>
+            <view class="earrow" aria-hidden="true" />
           </view>
         </view>
       </template>
@@ -1048,12 +1235,11 @@ const showServerInfo = ref(false);
           <text class="admin-on">管理员模式 · 剩 {{ Math.round(session.sessionRemainMs() / 3600000) }} 小时</text>
           <text class="admin-link" @tap="exitAdmin">退出管理员</text>
         </template>
-        <text v-else class="admin-link" @tap="openAdmin">切换管理员</text>
+        <text v-else class="admin-link" role="button" @tap="openAdmin">切换管理员</text>
       </view>
 
-      <view class="note footer">
-        手机直连你的 NAS，内容不经过任何第三方。
-        配置与账本都存在本机，卸载即清空。
+      <view class="footer">
+        <text>卸载应用会清除本机配置和备份记录。</text>
       </view>
     </view>
 
@@ -1063,9 +1249,9 @@ const showServerInfo = ref(false);
   <!-- 管理员密码 -->
   <view v-if="showPwd" class="mask" @tap="showPwd = false">
     <view class="sheet" @tap.stop>
-      <view class="sheet-title">管理员</view>
+      <view class="sheet-title">切换管理员</view>
       <view class="note" style="margin-top: 0">
-        输入管理员密码进入管理模式。家人的手机上没有这个密码，也不会看到管理界面。
+        验证密码后可管理家庭设备和备份设置。
       </view>
       <view class="field">
         <text class="label">管理员密码</text>
@@ -1078,6 +1264,7 @@ const showServerInfo = ref(false);
         />
       </view>
       <view v-if="pwdError" class="note" style="color: var(--danger)">{{ pwdError }}</view>
+      <view class="recover-link" @tap="recoverPassword">忘记密码？</view>
       <view class="btnrow" style="margin-top: 14px">
         <view class="btn ghost" @tap="showPwd = false">取消</view>
         <view class="btn" :class="{ disabled: pwdBusy || !pwd }" @tap="submitPwd">
@@ -1086,107 +1273,242 @@ const showServerInfo = ref(false);
       </view>
     </view>
   </view>
+
+  <!-- 修改管理员密码 -->
+  <view v-if="showPwdChange" class="mask" @tap="showPwdChange = false">
+    <view class="sheet" @tap.stop>
+      <view class="sheet-title">修改管理员密码</view>
+      <view class="note" style="margin-top: 0">
+        所有设备下次登录时都需要新密码。当前会话仍然有效。
+      </view>
+      <view class="field">
+        <text class="label">当前密码</text>
+        <input v-model="pwdOld" password placeholder="没设过就留空" :focus="showPwdChange" />
+      </view>
+      <view class="field">
+        <text class="label">新密码</text>
+        <input v-model="pwdNew" password placeholder="建议 6 位以上，别用生日" @confirm="submitPwdChange" />
+      </view>
+      <view class="field">
+        <text class="label">再输一次</text>
+        <input v-model="pwdNew2" password placeholder="和新密码一致" @confirm="submitPwdChange" />
+      </view>
+      <view v-if="pwdChangeError" class="note" style="color: var(--danger)">{{ pwdChangeError }}</view>
+      <view class="btnrow" style="margin-top: 14px">
+        <view class="btn ghost" @tap="showPwdChange = false">取消</view>
+        <view class="btn" :class="{ disabled: pwdChangeBusy || !pwdNew }" @tap="submitPwdChange">
+          {{ pwdChangeBusy ? '提交中…' : '保存' }}
+        </view>
+      </view>
+    </view>
+  </view>
 </template>
 
 <style scoped>
+.recover-link { padding: 12px 0; text-align: right; color: var(--primary-dark); font-size: 14px; }
+.update-card { margin: 8px 0 18px; padding: 16px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface-warm); }
+.update-title { color: var(--text); font-weight: 700; font-size: 16px; }
+.update-version { margin-left: 6px; color: var(--primary-dark); }
+.update-meta, .update-hint, .update-progress { margin-top: 7px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+.update-notes { max-height: 180px; margin-top: 12px; padding: 10px; border-radius: 12px; background: var(--paper); color: var(--text); font-size: 13px; white-space: pre-wrap; }
+.update-actions { display: flex; gap: 10px; margin-top: 14px; }
+.update-actions .btn { flex: 1; text-align: center; }
+.update-actions .btn:not(.ghost) { background: var(--cta-bg); color: var(--cta-fg); }
+.connection-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 17px 15px 17px 20px;
+  border-radius: 25px;
+  background: radial-gradient(ellipse at 85% 20%, var(--primary-line), transparent 68%), linear-gradient(120deg,var(--paper),var(--surface-warm));
+  color: var(--text);
+}
+.connection-summary:active { opacity: .85; }
+.device-copy { flex: 1; min-width: 0; }
+.device-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--sub);
+}
+.status-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--decor-ink, var(--primary)); }
+.connection-summary.connected .status-dot { background: var(--st-done); }
+.connection-summary.err .status-dot { background: var(--danger); }
+.device-name { margin: 5px 0 4px; font-size: 22px; font-weight: 700; line-height: 1.25; }
+.device-route { color: var(--sub); font-size: 14px; overflow-wrap: anywhere; word-break: break-word; }
+.latency { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.server-art { flex: none; width: 108px; height: 88px; }
+.conn-detail {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--paper);
+}
+.connection-details { padding-top: 8px; }
+.server-details, .preferences, .diagnostics, .trash-details {
+  padding: 4px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-page .sect {
+  margin: 25px 0 4px;
+  align-items: center;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+.settings-page .sect .more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: -8px 0;
+  padding: 0 2px 0 12px;
+  color: var(--primary-dark);
+  font-size: 14px;
+}
+.settings-page .preferences .sect { margin: 18px 0 10px; }
+.settings-page .rows, .settings-page .note:not(.warn), .sheet .note {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.settings-page .note:not(.warn), .sheet .note { padding: 9px 0; font-size: 14px; color: var(--sub); overflow-wrap: anywhere; }
+.settings-page .row { padding: 13px 0; }
+.settings-page .row .n, .settings-page .row .m, .settings-page .kv .v {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow: visible;
+}
+.settings-page .row .m { font-size: 13px; }
+.settings-page .seg { margin-bottom: 0; }
+.settings-page .seg .item { min-width: 0; min-height: 42px; }
+.settings-page .chip { font-size: 14px; padding: 10px 12px; }
+.settings-page .capabilities { margin-top: 6px; }
+.capabilities .chip {
+  padding: 6px 10px;
+  background: var(--soft);
+  color: var(--muted);
+  border: 0;
+  box-shadow: none;
+  font-size: 13px;
+  transform: none;
+}
+.capabilities .chip.on { background: var(--surface-cool, var(--soft)); color: var(--text); }
 /* —— 主模式入口：副模式看到的是一行几乎不存在的灰字 —— */
 .adminbar {
   margin-top: 22px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 12px;
   min-height: 22px;
 }
 .admin-link {
-  font-size: 12px;
-  color: var(--muted);
-  opacity: 0.75;
-  padding: 4px 6px;
+  font-size: 14px;
+  color: var(--sub);
+  padding: 12px 16px;
 }
 .admin-on {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--muted);
 }
+.admin-on + .admin-link { color: var(--primary-dark); }
 /* —— 弹层 —— */
 .mask {
   position: fixed;
   inset: 0;
-  background: rgba(16, 24, 40, 0.32);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: rgba(25, 22, 18, .42);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  z-index: 60;
+  padding: 16px;
+  z-index: 100;
 }
 .sheet {
   width: 100%;
   max-width: 420px;
-  background: var(--glass-hi);
-  -webkit-backdrop-filter: var(--blur);
-  backdrop-filter: var(--blur);
-  border: 1px solid var(--glass-brd);
-  border-radius: var(--r-xl);
+  max-height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  background: var(--paper);
+  color: var(--text);
+  border-radius: 20px;
   box-shadow: var(--sh-2);
   padding: 20px;
 }
-.sheet-title {
-  font-size: 16px;
-  font-weight: 500;
-  margin-bottom: 10px;
-}
+.sheet-title { font-size: 20px; font-weight: 650; }
+.sheet .btn { border-radius: var(--r-lg); box-shadow: none; font-size: 15px; }
+.sheet .btn:not(.ghost):not(.disabled) { background: var(--cta-bg); color: var(--cta-fg); }
 .entry {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--hair);
+  gap: 13px;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 14px;
+  background: var(--paper);
+  border-radius: 19px;
+  margin-bottom: 7px;
 }
-.entry:last-child {
-  border-bottom: 0;
-}
+.entry:active { background: var(--tint); }
 .eico {
   flex: none;
-  width: 30px;
-  height: 30px;
-  line-height: 30px;
-  text-align: center;
-  border-radius: var(--r-sm);
-  font-size: 14px;
-  color: var(--primary-dark);
-  background: var(--primary-soft);
+  width: 39px;
+  height: 39px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--soft);
 }
+.entry-list .eico { background: var(--surface-cool, var(--soft)); }
+.entry .eico { border-radius: 13px; }
+.entry-list .entry:first-child .eico { background: var(--primary-soft); }
+.eico .action-symbol { filter: var(--icon-filter); width: 21px; height: 21px; }
 .emain {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .en {
-  font-size: 13px;
+  font-size: 16px;
+  font-weight: 600;
   color: var(--text);
 }
 .em {
   margin-top: 2px;
-  font-size: 11px;
-  color: var(--sub);
+  font-size: 14px;
+  color: var(--muted);
 }
 .earrow {
   flex: none;
-  font-size: 15px;
+  width: 8px;
+  height: 8px;
+  margin-right: 3px;
+  border: solid currentColor;
+  border-width: 1.7px 1.7px 0 0;
+  transform: rotate(45deg);
   color: var(--muted);
 }
-.ico {
-  font-size: 15px;
-  flex: none;
-}
+.earrow.open { transform: rotate(135deg); }
+.conn-detail .earrow { transform: rotate(135deg); color: var(--primary-dark); margin: 0 0 3px; }
+.conn-detail .earrow.open { transform: rotate(-45deg); margin: 3px 0 0; }
 .kv-row {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 13px 16px;
+  padding: 12px 0;
   border-bottom: 1px solid var(--hair);
-  font-size: 13px;
+  font-size: 14px;
 }
 .kv-row:last-child {
   border-bottom: 0;
@@ -1194,91 +1516,65 @@ const showServerInfo = ref(false);
 .kv-row .k {
   flex: none;
   color: var(--sub);
-  font-size: 13px;
 }
-.kv-row .v {
+.settings-page .kv { font-size: 14px; }
+.kv-row .v, .settings-page .kv .v {
   flex: 1;
   min-width: 0;
   text-align: right;
-  font-size: 12px;
-  color: var(--sub);
+  font-size: 14px;
+  color: var(--text);
   word-break: break-all;
   line-height: 1.6;
 }
-.kv-row .v.mono {
+.kv-row .v.mono, .settings-page .kv .v.mono {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 13px;
 }
 .kv-row .v.bad {
   color: var(--danger);
 }
 .addr-toggle {
-  padding: 10px 16px 2px;
+  padding: 12px 0;
   text-align: right;
-  font-size: 12px;
-  color: var(--primary);
+  font-size: 14px;
+  color: var(--primary-dark);
 }
-/* sect 右侧放两个动作（详情 / 连接设置）时用 */
-.sect-actions {
-  display: flex;
-  gap: 16px;
-  flex: none;
-}
-.chip.offchip {
-  opacity: 0.55;
-}
-/* 卡片内的小标题。.sect 是卡片外的区块标题（上下都有外边距），
-   放进卡片里会把留白撑开，所以另起一个 */
 .subhead {
   margin: 18px 0 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
 }
-.probe {
+.probe, .rawbox {
   margin-top: 12px;
   padding: 11px 13px;
   border-radius: var(--r-lg);
-  background: var(--glass-2);
-  border: 1px solid var(--glass-brd-2);
+  background: var(--tint);
+  border: 1px solid var(--line);
 }
-.probelabel {
+.probelabel, .rawlabel {
   display: block;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--muted);
   margin-bottom: 5px;
 }
-.probtext {
+.probtext, .rawtext {
   display: block;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 13px;
   line-height: 1.65;
   color: var(--sub);
   word-break: break-all;
 }
-.rawbox {
-  margin-top: 12px;
-  padding: 11px 13px;
-  border-radius: var(--r-lg);
-  background: rgba(226, 75, 74, 0.08);
-  border: 1px solid rgba(226, 75, 74, 0.2);
-}
-.rawlabel {
-  display: block;
-  font-size: 11px;
-  color: var(--danger);
-  margin-bottom: 5px;
-}
-.rawtext {
-  display: block;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  line-height: 1.65;
-  color: var(--sub);
-  word-break: break-all;
-}
+.rawlabel { color: var(--danger); }
 .footer {
-  margin: 18px 0 4px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 3px 0 4px;
   text-align: center;
   line-height: 1.8;
 }
@@ -1287,18 +1583,32 @@ const showServerInfo = ref(false);
 .tacts {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 4px;
   flex: none;
 }
 .tact {
-  font-size: 12.5px;
-  color: var(--primary);
-  padding: 4px 2px;
+  font-size: 14px;
+  color: var(--primary-dark);
+  padding: 12px 8px;
 }
 .tact.danger {
   color: var(--danger);
 }
 .btn.ghost.danger-ghost {
+  margin-top: 12px;
   color: var(--danger);
+}
+@media (max-width: 359px) {
+  .connection-summary { gap: 6px; padding: 14px 11px 14px 14px; }
+  .server-art { width: 90px; height: 80px; }
+  .device-name { font-size: 20px; }
+  .conn-detail { width: 26px; height: 26px; }
+  .settings-page .seg { flex-wrap: wrap; }
+  .settings-page .seg .item { flex-basis: 31%; }
+  .settings-page .seg .item:first-child:nth-last-child(4),
+  .settings-page .seg .item:first-child:nth-last-child(4) ~ .item { flex-basis: 46%; }
+  .settings-page .btnrow { flex-wrap: wrap; }
+  .settings-page .btnrow > .btn { flex-basis: 128px; }
+  .sheet { padding: 16px; }
 }
 </style>

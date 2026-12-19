@@ -4,6 +4,7 @@ import { HttpError, json } from '../http.js';
 import { files, uploads, targets, trash, audit } from '../db.js';
 import { requireRoot, ownerOf } from '../auth.js';
 import { TYPE_ORDER, classifyExtension } from '../filetype.js';
+import { buildAccessInfo } from '../link-layer.js';
 
 export const VERSION = '0.2.0';
 
@@ -48,7 +49,7 @@ function fillTrend(rows, days, nowMs) {
 
 export function register(router) {
   /** 连通性与能力协商：App 启动时第一个调它，不鉴权、不泄露数据 */
-  router.add('GET', '/api/v1/ping', async (req, res) => {
+  router.add('GET', '/api/v1/ping', async (req, res, p, ctx) => {
     json(res, 200, {
       ok: true,
       service: 'nas-sync',
@@ -73,6 +74,7 @@ export function register(router) {
         trashRestore: true,         // 回收站可恢复（客户端据此决定要不要露出「恢复」按钮）
         filePaging: true,           // /files 支持 offset/limit，返回 total 与 hasMore
         fsBrowser: true,
+        fileMove: true,            // POST /fs/move，原名移动且绝不覆盖
         search: true,               // /files?q= 与 /search
         stats: true,                // /stats 含类型分布与设备排行
         trend: true,                // /stats/trend
@@ -81,6 +83,26 @@ export function register(router) {
         /** 服务端自身是否在跑 TLS。false 时客户端可能连的是反代，不能据此判断安全性 */
         tls: Boolean(config.tls),
       },
+      /**
+       * 接入方式协商：本次请求从哪来（scheme/host/地址族）、本机是否在听 IPv6、
+       * 是否信任反代头，以及运维配置的接入端点数会目录（`NAS_ACCESS_ROUTES`）。
+       * 全部是公开的「怎么找到我」信息，不含用户文件数据 —— 与 ping 其余字段同级。
+       */
+      access: buildAccessInfo(req, config, ctx?.ip ?? null),
+    });
+  });
+
+  /**
+   * 运维探活专用。比 ping 更轻：只看进程还活着，不读配置根目录、不查库、
+   * 不返回任何可能随部署变化的字段，负载均衡/uptime 监控可直接打。
+   */
+  router.add('GET', '/api/v1/health', async (req, res) => {
+    json(res, 200, {
+      ok: true,
+      service: 'nas-sync',
+      version: VERSION,
+      serverTime: Date.now(),
+      uptimeSec: Math.floor(process.uptime()),
     });
   });
 

@@ -48,6 +48,33 @@ export interface FullHashResult {
   bytesRead: number;
 }
 
+/** 首传时从同一次顺序读取中截取首尾，保留现有快指纹格式和完整 SHA-256。 */
+export async function hashForUpload(
+  adapter: SourceAdapter,
+  file: SourceFile,
+  options: { signal?: AbortSignal; onProgress?: (read: number) => void; cacheBytes: number },
+): Promise<{ sha256: string; quick: string; prefix: Uint8Array }> {
+  const r = fingerprintRanges(file.size);
+  const head = new Uint8Array(r.headLength);
+  const tail = new Uint8Array(r.tailLength);
+  const prefix = new Uint8Array(Math.min(file.size, options.cacheBytes));
+  const hashed = await computeFullHash(adapter, file, {
+    signal: options.signal,
+    onProgress: options.onProgress,
+    onSlice(start, bytes) {
+      const end = start + bytes.length;
+      if (start < prefix.length) prefix.set(bytes.subarray(0, prefix.length - start), start);
+      if (start < head.length) head.set(bytes.subarray(0, head.length - start), start);
+      if (tail.length && end > r.tailStart) {
+        const from = Math.max(start, r.tailStart);
+        tail.set(bytes.subarray(from - start), from - r.tailStart);
+      }
+    },
+  });
+  const quick = quickFingerprint({ size: file.size, mtime: file.mtime, head, tail });
+  return { sha256: hashed.sha256, quick, prefix };
+}
+
 /**
  * 完整 sha256。流式读取，内存占用恒定为 sliceSize 量级。
  *
@@ -61,24 +88,29 @@ export async function computeFullHash(
     sliceSize?: number;
     signal?: AbortSignal;
     onProgress?: (bytesRead: number, total: number) => void;
+    onSlice?: (start: number, bytes: Uint8Array) => void;
   } = {},
 ): Promise<FullHashResult> {
   const sliceSize = options.sliceSize ?? 1024 * 1024;
   const hash = new Sha256();
-  const yielder = createYielder();
+  const yielder = createYielder(10);
+  const block = 64 * 1024;
   let offset = 0;
 
   while (offset < file.size) {
     if (options.signal?.aborted) throw new Error('已取消');
     const length = Math.min(sliceSize, file.size - offset);
     const buf = await readExact(adapter, file, { start: offset, length });
-    hash.update(buf);
+    options.onSlice?.(offset, buf);
+    // 保留适配器的读取粒度，分小段增量计算，避免重复读取同一加密帧。
+    for (let at = 0; at < buf.length; at += block) {
+      if (options.signal?.aborted) throw new Error('已取消');
+      hash.update(buf.subarray(at, at + block));
+      await yielder.maybeYield();
+    }
     offset += length;
     options.onProgress?.(offset, file.size);
-    // 让出一次宏任务。App 端读整块是同步过桥、await 只让出微任务，而这一片的
-    // 哈希又是纯同步计算 —— 不让出的话，整段哈希期间界面完全冻结（进度条不动、
-    // 取消按钮点不动），文件越大冻得越久。详见 shared/yield.ts。
-    await yielder.maybeYield();
+    if (options.signal?.aborted) throw new Error('已取消');
   }
 
   return { sha256: hash.hex(), bytesRead: offset };

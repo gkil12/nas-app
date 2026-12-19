@@ -46,6 +46,23 @@ export function formatDuration(seconds: number): string {
   return restHours ? `${days} 天 ${restHours} 小时` : `${days} 天`;
 }
 
+/**
+ * 播放器时间轴：`3:07` / `1:02:45`。
+ *
+ * 刻意与 `formatDuration` 分开：那个是「这段视频有多长」的自然语言
+ * （「4 分 12 秒」），而进度条两端要的是**等宽数字**，否则从 0:59 跳到 1:00
+ * 时整行会抖一下。
+ */
+export function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const s = total % 60;
+  const m = Math.floor(total / 60) % 60;
+  const h = Math.floor(total / 3600);
+  const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+  return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`;
+}
+
 /** 剩余字节 + 当前速率 → ETA。速率未知时返回「—」而不是瞎猜 */
 export function formatEta(remainingBytes: number, bytesPerSecond: number): string {
   if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '—';

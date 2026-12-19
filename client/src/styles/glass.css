@@ -8,31 +8,50 @@
 /* ─────────── 布局骨架 ─────────── */
 
 .page {
+  width: 100%;
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   position: relative;
   isolation: isolate;
-  /* 页内色斑：玻璃之所以看得出通透，靠的就是它们 */
-  background:
-    radial-gradient(430px 310px at 106% -6%, rgba(95, 205, 187, 0.4), rgba(95, 205, 187, 0) 64%),
-    radial-gradient(400px 350px at -14% 102%, rgba(133, 183, 235, 0.34), rgba(133, 183, 235, 0) 62%),
-    radial-gradient(320px 280px at 92% 86%, rgba(239, 159, 39, 0.14), rgba(239, 159, 39, 0) 62%);
+  background: var(--bg);
 }
 
 .body {
   flex: 1;
-  padding: 0 16px 12px;
+  padding: 0 16px calc(var(--tabbar-space) + 18px);
 }
 
-/* 平板 / 横屏 / 桌面浏览器：内容收窄居中。
-   手机竖屏宽度 < 640px 不触发，现有布局零变化；
-   只在「被拉宽的容器」里收窄，避免 560px 的卡片横拉成一条。 */
+/* 宽屏（≥640px）分两种人：
+ *
+ * - 桌面/平板**浏览器**里的设计预览：收成 430px 的手机画框，方便和设计稿并排比对。
+ * - 真机 **App**（平板）：不套画框，内容按 --content-max 居中，底色铺满整屏。
+ *
+ * 用条件编译而不是 `html[data-platform]` 属性：App 端的业务代码跑在 app-service 里，
+ * 它有自己的 document，写 `documentElement.dataset` 到不了页面那层 DOM ——
+ * 属性选择器在真机上永远不会命中（这一版试过，装到平板上还是画框）。
+ * 条件编译是构建期的，跟运行时的 DOM 归属无关。 */
 @media (min-width: 640px) {
+  /* #ifndef APP-PLUS */
+  .page {
+    max-width: 430px;
+    min-height: calc(100dvh - 32px);
+    margin: 16px auto;
+    border: 1px solid var(--glass-brd);
+    border-radius: 28px;
+    box-shadow: 0 20px 60px rgba(24, 39, 56, 0.12);
+    overflow: hidden;
+  }
+  /* #endif */
+
+  /* #ifdef APP-PLUS */
   .page {
     max-width: var(--content-max);
+    min-height: 100dvh;
     margin: 0 auto;
   }
+  /* #endif */
 }
 
 /* ─────────── 玻璃面 ─────────── */
@@ -191,7 +210,7 @@
   border-color: rgba(255, 255, 255, 0.35);
   color: #fff;
   font-weight: 500;
-  box-shadow: 0 8px 18px -8px rgba(14, 156, 138, 1);
+  box-shadow: none;
 }
 
 .seg {
@@ -691,7 +710,7 @@
 .iconbtn {
   width: 40px;
   height: 40px;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-md);
   background: var(--glass);
   border: 1px solid var(--glass-brd);
   -webkit-backdrop-filter: var(--blur-s);
@@ -711,47 +730,144 @@
   transform: scale(0.93);
 }
 
-/* ─────────── 底部胶囊标签栏 ─────────── */
+/* ─────────── 底部胶囊导航：液态玻璃 + 滑动胶囊 ───────────
+   玻璃是**四层叠加**，少一层就退化成半透明色块：
+     ① 斜向反光（一条低对比的高光带，交代「这是一块斜着受光的板」）
+     ② 纸色 80% 打底（不是拍的：照片从背后滚过时，76% 在最坏底衬下只有 4.39:1，
+        80% 是 4.72:1，刚好过 AA）
+     ③ backdrop-filter 折射（模糊在这里有功能：压住滚过来的内容）
+     ④ 1px 顶缘高光 + 底缘主色暗边 + 两档落地影（交代厚度与悬浮）
+   注意 `--blur` 全站是 none（纸面语言），导航是唯一例外，所以这里写死模糊值，
+   不引用那个令牌——引用它会让玻璃随「简化视觉」静默消失。 */
 
 .tabbar {
   flex: none;
   display: flex;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 8px 10px;
-  margin: 6px 16px 16px;
+  gap: 2px;
+  width: min(calc(100vw - 28px), calc(var(--content-max) - 28px));
+  box-sizing: border-box;
+  /* 高度写死成令牌，而不是让内容撑：`--tabbar-h` 同时被页面底部内边距、
+     迷你播放条、以及未来任何「让开导航」的东西引用。让栏自己撑出一个
+     比令牌高 2px 的实际值（内容 48 + 内边距 16 + 边框 2 = 66），
+     会让所有引用它的地方各差 2px —— 而 2px 在悬浮件之间的缝里看得出来。
+     内边距因此从 8 收到 7：48 + 14 + 2 = 64，与令牌一致。 */
+  height: var(--tabbar-h);
+  padding: 7px 14px;
+  margin: 0;
   border-radius: var(--r-pill);
-  background: rgba(255, 255, 255, 0.6);
-  border: 1px solid var(--glass-brd);
-  -webkit-backdrop-filter: var(--blur);
-  backdrop-filter: var(--blur);
-  box-shadow: 0 16px 34px -18px rgba(16, 24, 40, 0.42), var(--sh-in);
-  position: sticky;
+  border: 1px solid var(--line);
+  background:
+    linear-gradient(102deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.04) 26%, rgba(255, 255, 255, 0) 44%),
+    var(--tabbar-glass);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    inset 0 -1px 0 rgba(73, 109, 88, 0.1),
+    0 2px 6px -2px rgba(28, 44, 34, 0.14),
+    0 18px 34px -22px rgba(28, 44, 34, 0.42);
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
   /* 让开 Home 指示条 / 手势条。--safe-b 在 H5 里是 0，所以浏览器预览与原先一模一样 */
-  bottom: calc(var(--tabbar-gap) + var(--safe-b));
+  bottom: calc(8px + var(--safe-b));
   z-index: 20;
 }
 
+/* 边框用主色 13% 而不是 --line：纸面上是灰线，玻璃上必须带一点自身的色调，
+   否则会读成「贴在玻璃外面的一条灰边」 */
+.tabbar {
+  border-color: color-mix(in srgb, var(--ink) 13%, transparent);
+}
+
+/* 一枚共享的胶囊。位移由 JS 量完写进 transform，宽度/高度跟着格子走 */
+.tabbar .nv-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: var(--r-pill);
+  background: var(--nav-pill);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    inset 0 -1px 2px rgba(45, 68, 55, 0.12),
+    0 1px 2px rgba(28, 44, 34, 0.1),
+    0 5px 12px -7px rgba(28, 44, 34, 0.5);
+  opacity: 0;
+  transition:
+    transform 0.42s var(--ease-liquid),
+    width 0.26s var(--ease-out),
+    height 0.26s var(--ease-out),
+    opacity 0.18s linear;
+  will-change: transform, width;
+}
+
+.tabbar.pill-ready .nv-pill {
+  opacity: 1;
+}
+
+.tabbar.pill-instant .nv-pill {
+  transition: none;
+}
+
 .tabbar .tab {
-  flex: 1;
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  padding: 7px 0;
+  justify-content: center;
+  gap: 3px;
+  min-height: 48px;
+  padding: 0;
   border-radius: var(--r-pill);
-  color: var(--muted);
-  transition: all 0.2s;
+  color: var(--sub);
+  font-size: 11px;
+  line-height: 1.15;
+  white-space: nowrap;
+  transition: color 0.18s linear, transform 0.12s var(--ease-out);
 }
 
-.tabbar .tab.on {
-  color: var(--primary);
-  background: rgba(14, 156, 138, 0.13);
+.tabbar .tab .ico {
+  font-size: 17px;
+  line-height: 1;
+  transition: transform 0.18s var(--ease-out);
+}
+
+/* 选中态四重编码：胶囊（位移）、字色、字重、图标放大。
+   原来那块 --primary-soft 底已经删掉——它会和导航自己的 1px 边抢同一厚度，
+   而且五项的浅色块并排看会变成「五个都亮着」。 */
+.tabbar .tab.cur {
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.tabbar .tab.cur .ico {
+  transform: scale(1.07);
 }
 
 .tabbar .tab:active {
-  transform: scale(0.93);
+  transform: scale(0.95);
+}
+
+/* 降级：低动效 / 简化视觉 / 不支持 backdrop-filter，整块退成实色纸。
+   只降透明度是不够的——玻璃最贵的部分是模糊，模糊一掉，半透底会露出身后内容。 */
+html[data-mat="simple"] .tabbar,
+body.perf-simple .tabbar {
+  background: var(--paper);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .tabbar {
+    background: var(--paper);
+  }
 }
 
 /* ─────────── 落点胶囊 ─────────── */
@@ -909,7 +1025,21 @@
    会变成一片刺眼的白。 */
 @media (prefers-color-scheme: dark) {
   .tabbar {
-    background: rgba(23, 32, 43, 0.72);
+    background:
+      linear-gradient(102deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02) 26%, rgba(255, 255, 255, 0) 44%),
+      var(--tabbar-glass);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 2px 6px -2px rgba(0, 0, 0, 0.4),
+      0 18px 34px -22px rgba(0, 0, 0, 0.7);
+  }
+
+  /* 深色胶囊的表面色已经收在 tokens 的 --nav-pill 里，
+     这里只换描边厚度那一层（深底上 1px 白高光要更弱） */
+  .tabbar .nv-pill {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 1px 2px rgba(0, 0, 0, 0.3);
   }
 
   .foot {
@@ -975,4 +1105,23 @@
   .badge.r {
     color: #f2a4a3;
   }
+}
+
+@media (min-width: 640px) {
+  /* #ifndef APP-PLUS */
+  .tabbar {
+    width: min(calc(100vw - 32px), 398px);
+    bottom: 24px;
+  }
+  /* #endif */
+
+  /* #ifdef APP-PLUS */
+  /* 平板上一并放开导航：398px 是给 430px 手机画框定的宽度，
+   * 内容列已经拉宽到 --content-max，导航还缩成手机大小就会孤零零飘在下面。
+   * 这里只改宽度——垂直位置留给基础规则的 `8px + safe-area`，
+   * 否则手势条机型上导航会压进系统条里。 */
+  .tabbar {
+    width: min(calc(100vw - 28px), calc(var(--content-max) - 28px));
+  }
+  /* #endif */
 }

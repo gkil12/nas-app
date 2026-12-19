@@ -1,0 +1,47 @@
+services:
+  nas-sync:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    image: nas-sync:0.3.0
+    restart: unless-stopped
+    user: "${NAS_UID:-1000}:${NAS_GID:-100}"
+    ports:
+      - "${NAS_SYNC_PORT:-8686}:8686"
+    environment:
+      NAS_DATA_DIR: /data
+      NAS_ROOTS: ${NAS_ROOTS:?Set NAS_ROOTS in .env}
+      NAS_DEFAULT_TARGET: ${NAS_DEFAULT_TARGET:-/nas-data/手机备份}
+      GUEST_INBOX_DATA_DIR: /guest-inbox-data
+      GUEST_INBOX_UPLOAD_DIR: /uploads
+      GUEST_INBOX_TMP_DIR: /uploads/.shiguang-parts
+      GUEST_INBOX_ARCHIVE_DIR: /archive
+      ENGINE_URL: http://pigallery2:80
+      ENGINE_ADMIN_USER: ${ENGINE_ADMIN_USER:?Set ENGINE_ADMIN_USER in .env}
+      ENGINE_ADMIN_PASSWORD: ${ENGINE_ADMIN_PASSWORD:?Set ENGINE_ADMIN_PASSWORD in .env}
+      ENGINE_MODE: member
+      TZ: Asia/Shanghai
+    volumes:
+      - "${NAS_DATA_PATH:-./nas-sync-state}:/data"
+      - "${NAS_SHARE_PATH:?Set NAS_SHARE_PATH in .env}:/nas-data"
+      - "shiguang-state:/guest-inbox-data"
+      - "${NAS_UPLOAD_PATH:?Set NAS_UPLOAD_PATH in .env}:/uploads"
+      - "${NAS_ARCHIVE_PATH:?Set NAS_ARCHIVE_PATH in .env}:/archive"
+    depends_on:
+      - pigallery2
+
+  pigallery2:
+    image: ${PIGALLERY2_IMAGE:-bpatrik/pigallery2:3.8.0}
+    restart: unless-stopped
+    ports:
+      - "${PIGALLERY2_ADMIN_BIND:-127.0.0.1}:${PIGALLERY2_ADMIN_PORT:-9842}:80"
+    volumes:
+      - "${PIGALLERY2_DATA_PATH:?Set PIGALLERY2_DATA_PATH in .env}/config:/app/data/config"
+      - "${PIGALLERY2_DATA_PATH:?Set PIGALLERY2_DATA_PATH in .env}/db:/app/data/db"
+      - "${PIGALLERY2_DATA_PATH:?Set PIGALLERY2_DATA_PATH in .env}/tmp:/app/data/tmp"
+      - "${NAS_SHARE_PATH:?Set NAS_SHARE_PATH in .env}:/app/data/images:ro"
+    user: "${PIGALLERY2_UID:-1000}:${PIGALLERY2_GID:-100}"
+
+volumes:
+  shiguang-state:
+    name: ${SHIGUANG_STATE_VOLUME:-shiguang-nas_shiguang-state}

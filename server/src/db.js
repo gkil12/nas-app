@@ -362,6 +362,13 @@ export const files = {
       rec.sha256, rec.path, rec.size, rec.mtime ?? null, rec.takenAt ?? null, rec.deviceId ?? null,
       rec.uploadedAt ?? now(), rec.ownerId ?? DEFAULT_USER_ID,
     ),
+  /** Compare-and-swap a path only; retain id/hash/device/owner/times and counts. */
+  movePath: (rec, destination) => run(
+    `UPDATE files SET path = ? WHERE id = ? AND path = ? AND sha256 = ? AND size = ?
+     AND mtime IS ? AND taken_at IS ? AND device_id IS ? AND uploaded_at = ? AND owner_id = ?`,
+    destination, rec.id, rec.path, rec.sha256, rec.size, rec.mtime, rec.taken_at,
+    rec.device_id, rec.uploaded_at, rec.owner_id,
+  ),
   remove: (virtual, owner) => {
     const o = ownerWhere(owner);
     return run(`DELETE FROM files WHERE path = ?${o.sql ? ` AND ${o.sql}` : ''}`, virtual, ...o.args);

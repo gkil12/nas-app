@@ -1,11 +1,7 @@
 /**
  * 字节 → base64 / data URL。
  *
- * 纯函数，不依赖 `btoa` / `Buffer`：
- *   · `btoa` 在 App 的 WebView 里有没有要看运行时；
- *   · `Buffer` 在真机上根本不存在（H5 也没有）。
- * 所以自己按 base64 表手算，与 native-file-read.ts 里的 `base64ToBytes`
- * 互为反函数，两边都不碰宿主能力。
+ * 复用运行时编码器，旧版 WebView 使用分块兼容路径。
  */
 
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -13,10 +9,21 @@ const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 /**
  * 字节 → base64 字符串（带 `=` 填充）。
  *
- * 缩略图场景一次几 KB 到几十 KB，逐三字节拼装即可；
- * 不在这里做分块优化，保持可读、可测。
+ * 每块是 3 的倍数，只有最后一块会补齐。避免每个输出字符都占一个数组槽。
  */
 export function bytesToBase64(bytes: Uint8Array): string {
+  const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (typeof native === 'function') return native.call(bytes);
+  const parts: string[] = [];
+  const stride = 3 * 4096;
+  for (let i = 0; i < bytes.length; i += stride) {
+    const part = bytes.subarray(i, i + stride);
+    parts.push(typeof btoa === 'function' ? btoa(String.fromCharCode(...part)) : encodeBlock(part));
+  }
+  return parts.join('');
+}
+
+function encodeBlock(bytes: Uint8Array): string {
   const n = bytes.length;
   const out: string[] = new Array(Math.ceil(n / 3) * 4);
   let k = 0;

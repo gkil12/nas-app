@@ -183,7 +183,8 @@ function openQueue(): void {
 
 /** 「内容」页是副模式的主路径（TabBar 指向它），主模式这里给一个入口 */
 function openContent(): void {
-  uni.navigateTo({ url: '/pages/content/index' });
+  // 「本机」现在是 tabBar 页：navigateTo 会直接报错，只能 switchTab。
+  uni.switchTab({ url: '/pages/content/index', fail: () => uni.reLaunch({ url: '/pages/content/index' }) });
 }
 
 function openGallery(): void {
@@ -351,6 +352,7 @@ async function scanAlbums(): Promise<void> {
     scanned.value = result.withCompanions;
     // 同步喂给照片时间轴：浏览的是「全部照片」，不管连拍折叠 / Live Photo 配对
     gallery.setEntries(result.withCompanions);
+    // 不做预热：缩略图由相册页按「已铺出来的格子」按需加载，扫完不额外吃 CPU
     const live = result.withCompanions.filter((e) => e.hasLivePhotoCompanion).length;
     const extra = result.bursts.reduce((a, g) => a + g.entries.length - 1, 0);
     scanPhase.value =
@@ -608,7 +610,7 @@ function selectAllAlbums(on: boolean): void {
       </view>
     </view>
 
-    <TabBar current="album" />
+    <TabBar current="none" />
   </view>
 </template>
 

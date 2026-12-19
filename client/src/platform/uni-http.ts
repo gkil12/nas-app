@@ -65,15 +65,19 @@ export function createUniAdapter(): HttpAdapter {
           data,
           // 让 uni 不要把响应当 JSON 解析掉：错误响应体常常是 HTML，
           // 被自动解析成对象后就看不到原文了，而原文对排查反代问题至关重要
-          dataType: 'text',
-          responseType: 'text',
+          dataType: req.responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
+          responseType: req.responseType ?? 'text',
           timeout: req.timeoutMs && req.timeoutMs > 0 ? req.timeoutMs : 30_000,
           success: (res: { statusCode?: number; header?: Record<string, string>; data?: unknown }) => {
+            const binary = req.responseType === 'arraybuffer' && res.data instanceof ArrayBuffer
+              ? res.data
+              : undefined;
             finish(() =>
               resolve({
                 status: res.statusCode ?? 0,
                 headers: lowerKeys(res.header ?? {}),
-                text: typeof res.data === 'string' ? res.data : stringify(res.data),
+                text: binary ? '' : typeof res.data === 'string' ? res.data : stringify(res.data),
+                ...(binary ? { binary } : {}),
               }),
             );
           },

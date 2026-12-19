@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { onHide, onShow } from '@dcloudio/uni-app';
 import AppHeader from '../../components/AppHeader.vue';
 import TabBar from '../../components/TabBar.vue';
 import ProgressBar from '../../components/ProgressBar.vue';
+import TaskPreview from '../../components/TaskPreview.vue';
+import UploadFlight from '../../components/UploadFlight.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import { useConnectionStore } from '../../stores/connection';
 import { useSessionStore } from '../../stores/session';
@@ -19,7 +21,8 @@ import {
 } from '../../shared/human';
 import { PLATFORM } from '../../platform/uni-source';
 import { backupEntryPath } from '../../shared/routes';
-import { STALL_ALERT_MS, stalledMsOf, type TaskItem, type TaskState } from '../../core/queue';
+import { STALL_ALERT_MS, stalledMsOf, type TaskItem } from '../../core/queue';
+import type { SourceFile } from '../../core/source';
 
 /**
  * 传输队列。
@@ -37,34 +40,57 @@ const settings = useSettingsStore();
 const tasks = useTasksStore();
 
 type Filter = 'active' | 'failed' | 'done';
-const filter = ref<Filter>('active');
+const chosenFilter = ref<Filter | null>(null);
 
 /** 已恢复的冷启动任务数。仅用于提示一次，不参与渲染逻辑 */
 const restored = ref(0);
+const canGoBack = ref(false);
 /** H5 上因刷新页面而无法续传的任务数（File 句柄只在内存，刷新即丢） */
 const unresumable = ref(0);
 let restoreChecked = false;
 
 /** 退避倒计时要走字，否则「3 秒后重试」永远停在 3 秒 */
 const tick = ref(0);
+const visible = ref(true);
+const rowLimit = ref(24);
 let timer: ReturnType<typeof setInterval> | null = null;
+/** 完成时的一次性彩纸（只走 CSS，不参与任务列表/统计）。 */
+const celebrate = ref(false);
+let celebrateTimer: ReturnType<typeof setTimeout> | null = null;
+
+const CONFETTI = [
+  { x: '-93px', y: '-93px', r: '-170deg', d: '.09s', color: '#ffc167', w: '6px', h: '11px', round: false },
+  { x: '-69px', y: '-135px', r: '138deg', d: '.16s', color: '#66d8c2', w: '6px', h: '6px', round: true },
+  { x: '-31px', y: '-116px', r: '-76deg', d: '.05s', color: '#9a8bf4', w: '5px', h: '11px', round: false },
+  { x: '35px', y: '-138px', r: '200deg', d: '.2s', color: '#ffa18d', w: '6px', h: '11px', round: false },
+  { x: '75px', y: '-113px', r: '104deg', d: '.1s', color: '#85caff', w: '6px', h: '6px', round: true },
+  { x: '104px', y: '-75px', r: '184deg', d: '.18s', color: '#b9a0fb', w: '5px', h: '11px', round: false },
+  { x: '-111px', y: '-43px', r: '56deg', d: '.24s', color: '#66d8c2', w: '5px', h: '9px', round: false },
+  { x: '111px', y: '-33px', r: '-219deg', d: '.27s', color: '#ffc167', w: '6px', h: '5px', round: true },
+  { x: '-57px', y: '-67px', r: '92deg', d: '.32s', color: '#ff9e87', w: '4px', h: '11px', round: false },
+  { x: '49px', y: '-72px', r: '-85deg', d: '.34s', color: '#7f8cff', w: '4px', h: '11px', round: false },
+];
 
 onShow(() => {
+  visible.value = true;
+  canGoBack.value = getCurrentPages().length > 1;
   if (!restoreChecked) {
     restoreChecked = true;
     void recoverPending();
   }
   if (!timer) timer = setInterval(() => { tick.value += 1; }, 1000);
-  void tasks.commit();
+  if (!tasks.active) void tasks.commit();
 });
 
 onHide(() => {
+  visible.value = false;
   if (timer) { clearInterval(timer); timer = null; }
-  tasks.persistPending();
+  setTimeout(() => tasks.persistPending(), 300);
 });
 
 onUnmounted(() => {
   if (timer) { clearInterval(timer); timer = null; }
+  if (celebrateTimer) { clearTimeout(celebrateTimer); celebrateTimer = null; }
 });
 
 /**
@@ -87,63 +113,71 @@ async function recoverPending(): Promise<void> {
   restored.value = tasks.restorePending();
 }
 
-const ACTIVE: ReadonlySet<TaskState> = new Set<TaskState>(['running', 'pending']);
-const FINISHED: ReadonlySet<TaskState> = new Set<TaskState>(['done', 'skipped', 'canceled']);
-
-const list = computed(() =>
-  tasks.tasks.filter((t) => {
-    if (filter.value === 'active') return ACTIVE.has(t.state);
-    if (filter.value === 'failed') return t.state === 'failed';
-    return FINISHED.has(t.state);
-  }),
-);
-
-const counts = computed(() => ({
-  active: tasks.stats.running + tasks.stats.pending,
-  failed: tasks.stats.failed,
-  done: tasks.stats.done + tasks.stats.skipped + tasks.stats.canceled,
-}));
+// 汇总数据每 250 ms 才刷新一次。用当前任务分组，避免刚入队或刚传完时打开空列表。
+const groups = computed(() => tasks.queuePage(rowLimit.value));
+const counts = computed(() => groups.value.counts);
+const filter = computed<Filter>({
+  get: () => chosenFilter.value ?? (counts.value.active ? 'active' : counts.value.failed ? 'failed' : counts.value.done ? 'done' : 'active'),
+  set: (value) => { chosenFilter.value = value; },
+});
+// 隐藏后解除对任务分组的订阅，返回同一分类时保留已展开的行数。
+let lastFilter: Filter | undefined;
+watch(() => visible.value ? filter.value : null, value => {
+  if (!value) return;
+  if (value !== lastFilter) rowLimit.value = 24;
+  lastFilter = value;
+}, { immediate: true });
+const list = computed(() => visible.value ? groups.value[filter.value] : []);
 
 const s = computed(() => tasks.stats);
+const hashing = computed(() => {
+  const running = groups.value.running;
+  return tasks.active && running.length === 1 && running[0].phase === 'hashing' ? running[0] : null;
+});
 
 const headline = computed(() => {
-  if (s.value.running > 0) return `${s.value.running} 个传输中`;
-  if (s.value.pending > 0) return `${s.value.pending} 个待传`;
-  if (s.value.failed > 0) return '有任务失败';
-  if (s.value.done + s.value.skipped > 0) return '全部完成';
+  if (counts.value.active) {
+    if (hashing.value) return '正在计算内容指纹';
+    if (!tasks.active) return `已暂停 · ${counts.value.active} 项待传`;
+    const running = groups.value.running.length;
+    return running ? `${running} 项传输中` : `${counts.value.active} 项待传`;
+  }
+  if (counts.value.failed) return '有任务失败';
+  const canceled = groups.value.canceled;
+  if (canceled) return `已取消 ${canceled} 项`;
+  if (counts.value.done) return '全部完成';
   return '队列是空的';
 });
 
 const subline = computed(() => {
   if (s.value.bytesTotal === 0) return '还没有任务';
   const base = `${formatBytes(s.value.bytesDone)} / ${formatBytes(s.value.bytesTotal)}`;
-  if (s.value.running === 0) return base;
+  if (hashing.value) return `已传 ${base} · 剩余 ${counts.value.active} 项`;
+  if (!tasks.totalSpeed) return base;
+  if (!tasks.active || !counts.value.active || s.value.running === 0) return base;
   return `${base} · ${formatSpeed(tasks.totalSpeed)} · 剩 ${formatEta(s.value.bytesTotal - s.value.bytesDone, tasks.totalSpeed)}`;
 });
 
-const canStart = computed(() => !tasks.active && s.value.pending > 0);
-
 // —— 行渲染 ——
 
-const ICON: Record<TaskState, string> = {
-  pending: '◷',
-  running: '⇅',
-  done: '✓',
-  skipped: '≡',
-  failed: '!',
-  canceled: '×',
-};
+const completed = computed(() => counts.value.done > 0 && !counts.value.active && !counts.value.failed
+  && !groups.value.canceled);
 
-const TONE: Record<TaskState, string> = {
-  pending: 'g',
-  running: 'b',
-  done: '',
-  skipped: 'g',
-  failed: 'r',
-  canceled: 'g',
-};
+/** 正在传的文件（最多四个给飞入动效用）；没有运行任务或暂停时不渲染场景。 */
+const flying = computed(() => visible.value && tasks.active && !hashing.value
+  && groups.value.running.length > 0);
+const flyingFiles = computed<SourceFile[]>(() => groups.value.running.slice(0, 4).map(t => t.file));
+
+watch(completed, (done, was) => {
+  if (done && !was && visible.value) {
+    celebrate.value = true;
+    if (celebrateTimer) clearTimeout(celebrateTimer);
+    celebrateTimer = setTimeout(() => { celebrate.value = false; celebrateTimer = null; }, 1900);
+  }
+});
 
 function percentOf(t: TaskItem): number {
+  if (t.state === 'running' && t.phase === 'hashing') return percent(t.phaseDone ?? 0, t.phaseTotal || t.total);
   return percent(t.done, t.total);
 }
 
@@ -153,8 +187,8 @@ function speedOf(t: TaskItem): string {
 
 /** 退避倒计时。nextAttemptAt 是绝对时刻，所以要配合 tick 才算得出「还剩几秒」 */
 function retryIn(t: TaskItem): number {
-  void tick.value;
   if (!t.nextAttemptAt) return 0;
+  void tick.value;
   return Math.max(0, Math.ceil((t.nextAttemptAt - Date.now()) / 1000));
 }
 
@@ -166,6 +200,7 @@ const nowTick = computed(() => {
 
 /** 距离上次进度过了多久。超过阈值时界面要把这个事实说出来 */
 function stalledOf(t: TaskItem): number {
+  if (t.state !== 'running') return 0;
   return stalledMsOf(t, nowTick.value);
 }
 
@@ -190,6 +225,7 @@ function metaOf(t: TaskItem): string {
         attempts: t.attempts,
       });
     case 'pending': {
+      if (!tasks.active) return `${formatBytes(t.total)} · 已暂停`;
       const left = retryIn(t);
       if (left > 0) return `等待重试 · ${left} 秒后自动进行`;
       return `${formatBytes(t.total)} · 排队中`;
@@ -203,12 +239,12 @@ function metaOf(t: TaskItem): string {
       // 一种是本地账本记着已经传过这个落点。混成一句话，用户就问不出
       // 「为什么我选的文件没出现在那个文件夹里」这种关键问题了。
       if (t.outcome?.kind === 'dedup') {
-        return `${formatBytes(t.total)} · 这份文件 NAS 上已经有了，自动跳过`;
+        return `${formatBytes(t.total)} · NAS 已有相同文件，已跳过`;
       }
-      return `${formatBytes(t.total)} · 这份已经备份过了，自动跳过`;
+      return `${formatBytes(t.total)} · 以前备份过，已跳过`;
     default:
       return `${formatBytes(t.total)} · ${
-        t.sent === 0 ? '秒传命中，没走流量' : `实传 ${formatBytes(t.sent)}`
+        t.sent === 0 ? '秒传完成' : `已传 ${formatBytes(t.sent)}`
       } · ${formatRelative(t.finishedAt ?? 0)}`;
   }
 }
@@ -222,7 +258,6 @@ function rowTone(t: TaskItem): string {
 function toggleRun(): void {
   if (tasks.active) {
     tasks.pause();
-    uni.showToast({ title: '已暂停，已传的都在', icon: 'none' });
     return;
   }
   if (!connection.online) {
@@ -252,6 +287,7 @@ function cancelOne(t: TaskItem): void {
 
 function retryAll(): void {
   const n = tasks.retryAllFailed();
+  if (n) chosenFilter.value = null;
   uni.showToast({ title: n ? `已重排 ${n} 个任务` : '没有可重试的任务', icon: 'none' });
   if (n && connection.online) tasks.start();
 }
@@ -266,6 +302,7 @@ function clearFinished(): void {
     success: (r) => {
       if (!r.confirm) return;
       const removed = tasks.clearFinished();
+      chosenFilter.value = null;
       tasks.persistPending();
       uni.showToast({ title: `已清理 ${removed} 条`, icon: 'none' });
     },
@@ -274,14 +311,17 @@ function clearFinished(): void {
 
 /** 空队列时的出路。**按模式分流** —— 家人不能进相册页（那页是配置） */
 function openBackup(): void {
-  uni.reLaunch({ url: backupEntryPath(session.isAdmin) });
+  const url = backupEntryPath(session.isAdmin);
+  if (session.isAdmin) uni.navigateTo({ url });
+  else uni.switchTab({ url });
 }
 </script>
 
 <template>
-  <view class="page">
-    <view class="body">
+  <view class="page queue-page">
+    <view v-if="visible" class="body">
       <AppHeader
+        :back="canGoBack"
         title="传输队列"
         :subtitle="connection.online ? connection.modeLabel : '未连接 NAS'"
         action="⟳"
@@ -291,7 +331,7 @@ function openBackup(): void {
 
       <!-- 冷启动恢复提示：恢复完不自动开跑，流量是用户的 -->
       <view v-if="restored" class="banner warn">
-        <text class="ico">↻</text>
+        <image class="action-symbol" src="/static/nav/refresh.svg" aria-hidden="true" />
         <view>
             <view class="t">已恢复 {{ restored }} 个未完成的任务</view>
           <view class="d">
@@ -302,7 +342,7 @@ function openBackup(): void {
 
       <!-- H5 刷新后无法续传的提示：File 句柄随页面销毁，只能重新选 -->
       <view v-if="unresumable" class="banner warn">
-        <text class="ico">↺</text>
+        <image class="action-symbol" src="/static/nav/files.svg" aria-hidden="true" />
         <view>
           <view class="t">{{ unresumable }} 个任务需要重新选择文件</view>
           <view class="d">
@@ -312,7 +352,7 @@ function openBackup(): void {
       </view>
 
       <view v-if="!settings.hasProfile" class="banner warn" style="margin-bottom: 14px">
-        <text class="ico">◈</text>
+        <image class="action-symbol" src="/static/nav/server.svg" aria-hidden="true" />
         <view>
           <view class="t">还没有连接 NAS</view>
           <view class="d">队列需要先知道往哪儿传。</view>
@@ -320,13 +360,28 @@ function openBackup(): void {
       </view>
 
       <!-- 总进度：无论切到哪一组，这一屏都要回答「整体还剩多少」 -->
-      <view class="card pad topline">
-        <view class="ptop">
-          <text class="pttl">{{ headline }}</text>
-          <text class="ppct">{{ tasks.overallPercent }}%</text>
+      <view v-if="tasks.tasks.length" class="topline" :class="{ completed, failed: counts.failed && !counts.active }">
+        <view v-if="celebrate" class="confetti-layer" aria-hidden="true">
+          <i
+            v-for="(c, i) in CONFETTI"
+            :key="i"
+            class="confetti"
+            :style="{
+              '--x': c.x, '--y': c.y, '--r': c.r, '--d': c.d, background: c.color,
+              width: c.w, height: c.h, 'border-radius': c.round ? '50%' : '3px'
+            }"
+          />
         </view>
-        <ProgressBar :percent="tasks.overallPercent" :ok="s.pending + s.running === 0 && s.bytesTotal > 0" />
-        <view class="pmeta">
+        <view class="ptop">
+          <view v-if="completed" class="done-medal" aria-hidden="true">
+            <svg viewBox="0 0 80 80"><path d="M17 41.5 33.3 57.5 64 25.5" /></svg>
+          </view>
+          <text class="pttl" aria-live="polite">{{ headline }}</text>
+          <text v-if="s.bytesTotal > 0" class="ppct">{{ hashing ? percentOf(hashing) : tasks.overallPercent }}%</text>
+        </view>
+        <ProgressBar v-if="s.bytesTotal > 0" :percent="hashing ? percentOf(hashing) : tasks.overallPercent" :ok="completed" />
+        <UploadFlight v-if="flying" :files="flyingFiles" />
+        <view v-if="s.bytesTotal > 0" class="pmeta">
           <text>{{ subline }}</text>
           <text v-if="s.failed > 0" class="danger">{{ s.failed }} 个失败</text>
         </view>
@@ -349,13 +404,14 @@ function openBackup(): void {
           </view>
         </view>
 
-        <view class="btnrow" style="margin-top: 14px">
+        <view v-if="counts.active || s.failedRetryable" class="btnrow" style="margin-top: 14px">
           <view
+            v-if="counts.active"
             class="btn ghost"
-            :class="{ disabled: !tasks.active && !canStart }"
+            role="button"
             @tap="toggleRun"
           >
-            {{ tasks.active ? '暂停' : canStart ? '继续' : '没有待传任务' }}
+            {{ tasks.active ? '暂停' : '继续' }}
           </view>
           <view
             v-if="s.failedRetryable > 0"
@@ -374,22 +430,22 @@ function openBackup(): void {
       </view>
 
       <!-- 分组 -->
-      <view class="seg" style="margin-top: 16px">
-        <view class="item" :class="{ on: filter === 'active' }" @tap="filter = 'active'">
-          进行中 {{ counts.active ? `(${counts.active})` : '' }}
+      <view class="seg line-tabs queue-tabs" role="tablist" aria-label="任务状态">
+        <view class="item" role="tab" :aria-selected="filter === 'active'" :class="{ on: filter === 'active' }" @tap="filter = 'active'">
+          进行中<text v-if="counts.active" class="count">{{ counts.active }}</text>
         </view>
-        <view class="item" :class="{ on: filter === 'failed' }" @tap="filter = 'failed'">
-          失败 {{ counts.failed ? `(${counts.failed})` : '' }}
+        <view class="item" role="tab" :aria-selected="filter === 'failed'" :class="{ on: filter === 'failed' }" @tap="filter = 'failed'">
+          失败<text v-if="counts.failed" class="count danger">{{ counts.failed }}</text>
         </view>
-        <view class="item" :class="{ on: filter === 'done' }" @tap="filter = 'done'">
-          已完成 {{ counts.done ? `(${counts.done})` : '' }}
+        <view class="item" role="tab" :aria-selected="filter === 'done'" :class="{ on: filter === 'done' }" @tap="filter = 'done'">
+          {{ s.canceled ? '已结束' : '已完成' }}<text v-if="counts.done" class="count">{{ counts.done }}</text>
         </view>
       </view>
 
       <template v-if="list.length">
         <view class="rows">
-          <view v-for="t in list" :key="t.id" :class="rowTone(t)" @tap="openDetail(t.id)">
-            <view class="thumb" :class="TONE[t.state]">{{ ICON[t.state] }}</view>
+          <view v-for="t in list" :key="t.id" :class="rowTone(t)" role="button" @tap="openDetail(t.id)">
+            <TaskPreview :file="t.file" />
             <view class="main">
               <view class="n">{{ t.file.name }}</view>
               <view class="m" :class="{ danger: t.state === 'failed' }">{{ metaOf(t) }}</view>
@@ -416,16 +472,19 @@ function openBackup(): void {
               <text v-if="t.state === 'failed'" class="act" @tap.stop="openDetail(t.id)">详情</text>
               <text
                 v-else-if="t.state === 'running' || t.state === 'pending'"
+                role="button"
+                :aria-label="`取消 ${t.file.name}`"
                 class="act danger"
                 @tap.stop="cancelOne(t)"
               >
                 取消
               </text>
-              <text v-else class="act" @tap.stop="openDetail(t.id)">详情</text>
+              <text v-else class="act" :class="t.state">{{ t.state === 'done' ? '完成' : t.state === 'canceled' ? '已取消' : '已跳过' }}</text>
             </view>
           </view>
         </view>
 
+        <view v-if="counts[filter] > list.length" class="btn ghost" @tap="rowLimit += 24">加载更多（剩余 {{ counts[filter] - list.length }} 项）</view>
         <view v-if="filter === 'done'" class="btn ghost" style="margin-top: 14px" @tap="clearFinished">
           清理这 {{ counts.done }} 条记录
         </view>
@@ -441,40 +500,52 @@ function openBackup(): void {
           @action="filter = 'failed'"
         />
         <EmptyState
+          v-else-if="filter === 'active' && counts.done > 0"
+          icon="✓"
+          title="没有正在传的任务"
+          action-text="查看传输记录"
+          @action="filter = 'done'"
+        />
+        <EmptyState
           v-else-if="filter === 'failed'"
           icon="✓"
           title="没有失败的任务"
-          desc="上次出错的都处理完了。"
         />
         <EmptyState
           v-else-if="filter === 'done'"
           icon="○"
           title="还没有完成记录"
-          desc="传完之后，每一条都会带着落点和实际流量记在这里。"
+          desc="完成备份后，可以在这里查看文件位置和传输用量。"
         />
         <EmptyState
           v-else
           icon="⇅"
-          title="队列里还没有东西"
-          desc="去挑一批要存进家里的东西，入队后会显示在这里。"
-          action-text="去挑内容"
+          title="暂无传输任务"
+          desc="在本机选择要备份的照片或文件。"
+          action-text="去挑照片"
           @action="openBackup"
         />
       </view>
     </view>
 
-    <TabBar current="queue" />
+    <TabBar current="none" />
   </view>
 </template>
 
 <style scoped>
-.ico {
-  font-size: 15px;
-  flex: none;
-}
-.topline {
-  margin-top: 14px;
-}
+/* v4：队列总进度卡沿用首页的浅靛/薄荷渐变语言，只用静态渐变和圆环，不加逐帧光效。 */
+.topline { --aura: rgba(154, 125, 246, .18); padding: 20px; border-radius: 25px; border: 1px solid rgba(255, 255, 255, .9); background: radial-gradient(ellipse at 94% 24%, var(--aura) 0%, transparent 62%), linear-gradient(123deg, var(--surface-warm), var(--tint) 46%, var(--surface-cool)); box-shadow: 0 18px 30px -24px rgba(83, 73, 168, .55); margin-bottom: 16px; }
+.topline.completed { --aura: rgba(79, 209, 176, .2); }
+.completed .ppct, .act.done { color: var(--st-done); }
+.topline.failed { --aura: rgba(255, 158, 138, .22); }
+.topline .btn { padding: 11px 5px; border-radius: var(--r-pill); }
+.queue-page .seg.queue-tabs { margin-bottom: 12px; }
+.count { font-size: 12px; margin-left: 5px; font-variant-numeric: tabular-nums; }
+.queue-page .rows { background: rgba(255, 255, 255, .86); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--sh-1); }
+.queue-page .rows .row { padding: 12px; gap: 10px; }
+.queue-page .row .m { font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.queue-page .row.off { opacity: 1; color: var(--muted); }
+.act.skipped, .act.canceled { color: var(--muted); }
 .ptop {
   display: flex;
   align-items: baseline;
@@ -482,16 +553,20 @@ function openBackup(): void {
   margin-bottom: 10px;
 }
 .pttl {
-  font-size: 15px;
-  font-weight: 500;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -.2px;
 }
 .ppct {
-  font-size: 22px;
-  font-weight: 500;
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -.3px;
   font-variant-numeric: tabular-nums;
+  color: var(--primary-dark);
 }
 .pmeta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
   margin-top: 9px;
@@ -526,9 +601,11 @@ function openBackup(): void {
   flex: none;
 }
 .act {
-  font-size: 12px;
-  color: var(--primary);
-  padding: 6px 2px;
+  font-size: 13px;
+  color: var(--primary-dark);
+  line-height: 44px;
+  min-width: 44px;
+  text-align: right;
 }
 .act.danger {
   color: var(--danger);
@@ -544,4 +621,67 @@ function openBackup(): void {
   line-height: 1.5;
   color: var(--muted);
 }
+
+/* v4 完成页：奖章轻弹 + 勾线描出 + 一次性彩纸；全部合成层属性，无逐帧 JS。 */
+.topline { position: relative; }
+.ptop { align-items: center; justify-content: flex-start; gap: 9px; }
+.ptop .ppct { margin-left: auto; }
+.done-medal {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 30%, #a6fff0, #4edcc3 36%, #3bcbad 68%, #25b89f);
+  box-shadow: 0 8px 16px -8px rgba(37, 184, 159, .7), inset 0 2px 2px rgba(255, 255, 255, .45);
+  animation: done-medal-in .52s cubic-bezier(.18, 1.28, .36, 1) both;
+}
+.done-medal svg { width: 24px; height: 24px; overflow: visible; }
+.done-medal path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 72;
+  stroke-dashoffset: 72;
+  animation: done-check-draw .42s cubic-bezier(.22, 1, .36, 1) .2s both;
+}
+.confetti-layer { position: absolute; inset: 0; overflow: visible; pointer-events: none; z-index: 2; }
+.confetti {
+  position: absolute;
+  left: 36px;
+  top: 42px;
+  opacity: 0;
+  animation: confetti-burst 1.2s cubic-bezier(.16, .67, .3, 1) var(--d, .14s) both;
+}
+@keyframes done-medal-in {
+  from { opacity: 0; transform: scale(.45) rotate(-14deg); }
+  60% { opacity: 1; }
+  to { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes done-check-draw {
+  from { stroke-dashoffset: 72; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes confetti-burst {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0deg) scale(.4); }
+  14% { opacity: 1; }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .done-medal, .done-medal path { animation: none; }
+  .done-medal path { stroke-dashoffset: 0; }
+  .confetti-layer { display: none; }
+}
+html[data-mat="simple"] .confetti-layer, html[data-mat="simple"] .done-medal,
+html[data-mat="simple"] .done-medal path, body.perf-simple .confetti-layer,
+body.perf-simple .done-medal, body.perf-simple .done-medal path { animation: none; }
+html[data-mat="simple"] .confetti-layer, html[data-mat="simple"] .done-medal path,
+body.perf-simple .confetti-layer, body.perf-simple .done-medal path { opacity: 1; }
+html[data-mat="simple"] .confetti-layer, body.perf-simple .confetti-layer,
+body.perf-low .confetti-layer { display: none; }
+html[data-mat="simple"] .done-medal path, body.perf-simple .done-medal path { stroke-dashoffset: 0; }
 </style>

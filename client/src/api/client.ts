@@ -7,6 +7,7 @@ import {
 } from './http';
 import { NasError, short } from './errors';
 import { classify } from '../shared/retry';
+import { bytesToDataUrl } from '../shared/base64';
 import type {
   CompleteUploadResponse,
   CreateTokenResponse,
@@ -17,12 +18,17 @@ import type {
   DuplicatesResponse,
   FsListResponse,
   FsMkdirResponse,
+  FsMoveResponse,
   FsStatResponse,
   HashLookupResponse,
   InitUploadRequest,
   InitUploadResponse,
   ListFilesResponse,
+  MediaTicket,
   PingResponse,
+  PhotoDirectoryResponse,
+  PhotoImage,
+  PhotoStatusResponse,
   PurgeTokenResponse,
   PurgeTrashResponse,
   PutChunkResponse,
@@ -68,18 +74,36 @@ export interface NasClientOptions {
 /**
  * NAS 服务端客户端。
  *
- * 刻意做成「一次实例只认一个地址」：双地址（内网/公网）的切换与探测
- * 放在 core/connection.ts 里，通过替换 client 实现。
+ * 每个实例绑定同一档案；连接层确认线路变化后，后续请求跟随新地址。
  * 这样这个类只有一个职责——把一个请求发出去并把响应翻译成类型化的结果。
  */
 export class NasClient {
-  readonly baseUrl: string;
+  private route: string;
+  get baseUrl(): string { return this.route; }
+
+  /** 只由连接层在同一档案内调用。已发出的请求不重放。 */
+  switchRoute(url: string): void {
+    const next = normalizeBaseUrl(url);
+    if (next !== this.route) this.mediaReads.clear();
+    this.route = next;
+  }
+  // 只复用同一客户端尚未完成的只读请求。响应结束后不留存二进制或目录。
+  private readonly mediaReads = new Map<string, Promise<unknown>>();
+  private shareRead<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const existing = this.mediaReads.get(key);
+    if (existing) return existing as Promise<T>;
+    const pending = read().finally(() => {
+      if (this.mediaReads.get(key) === pending) this.mediaReads.delete(key);
+    });
+    this.mediaReads.set(key, pending);
+    return pending;
+  }
   private readonly token: string;
   private readonly http: HttpAdapter;
   private readonly timeoutMs: number;
 
   constructor(options: NasClientOptions) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl);
+    this.route = normalizeBaseUrl(options.baseUrl);
     this.token = options.token;
     this.http = options.http;
     this.timeoutMs = options.timeoutMs ?? 30_000;
@@ -185,6 +209,56 @@ export class NasClient {
     return this.request<RecentResponse>('GET', '/api/v1/fs/recent');
   }
 
+  photoStatus(): Promise<PhotoStatusResponse> {
+    return this.request<PhotoStatusResponse>('GET', '/api/v1/photos/status');
+  }
+
+  /**
+   * 列一层目录；`deep` 连子目录一起数。
+   *
+   * 相册卡需要「这个相册一共几张」，而后台默认按 `年/月` 分层落盘
+   * （`resolveSubdir` 的 date 规则），只数一层会显示 0 张 —— 平板真机验收撞到过。
+   */
+  photoDirectory(path?: string, options: { deep?: boolean } = {}): Promise<PhotoDirectoryResponse> {
+    const query: Record<string, string> = {};
+    if (path !== undefined) query.path = path;
+    if (options.deep) query.deep = '1';
+    return this.shareRead('dir' + buildQuery(query), () =>
+      this.request<PhotoDirectoryResponse>('GET', '/api/v1/photos/dir', { query }));
+  }
+
+  photoThumbnail(path: string, size: 'small' | 'medium' | 'large' = 'small'): Promise<PhotoImage> {
+    return this.shareRead(`${size}:${path}`, async () => {
+      const result = await this.requestBinary('/api/v1/photos/thumb', { path, size });
+      return { ...result, dataUrl: bytesToDataUrl(new Uint8Array(result.bytes), result.contentType) };
+    });
+  }
+
+  private async requestBinary(path: string, query: Record<string, string>): Promise<Omit<PhotoImage, 'dataUrl'>> {
+    const url = `${this.baseUrl}${path}${buildQuery(query)}`;
+    try {
+      const response = await this.http.send({
+        method: 'GET',
+        url,
+        headers: { authorization: `Bearer ${this.token}` },
+        timeoutMs: this.timeoutMs,
+        responseType: 'arraybuffer',
+      });
+      if (response.status < 200 || response.status >= 300 || !response.binary) {
+        const message = `NAS 照片读取失败（HTTP ${response.status || '无响应'}）`;
+        throw new NasError(classify(response.status, 'PHOTO_MEDIA', message), this.baseUrl, message);
+      }
+      return {
+        bytes: response.binary,
+        contentType: response.headers['content-type']?.split(';')[0] || 'application/octet-stream',
+      };
+    } catch (e) {
+      if (e instanceof NasError) throw e;
+      const message = e instanceof Error ? e.message : String(e);
+      throw NasError.local('NETWORK', `无法读取 NAS 照片：${message}`, this.baseUrl, message);
+    }
+  }
+
   // —— 目录 ——
 
   listDir(path?: string, signal?: AbortSignal): Promise<FsListResponse> {
@@ -202,6 +276,29 @@ export class NasClient {
 
   mkdir(parent: string, name: string): Promise<FsMkdirResponse> {
     return this.request<FsMkdirResponse>('POST', '/api/v1/fs/mkdir', { body: { parent, name } });
+  }
+
+  /** 原名移动到已存在目录。同名冲突由服务端拒绝，不覆盖目标。 */
+  moveFile(path: string, parent: string): Promise<FsMoveResponse> {
+    return this.request<FsMoveResponse>('POST', '/api/v1/fs/move', {
+      body: { path, parent },
+      timeoutMs: 10 * 60_000,
+    });
+  }
+
+  /**
+   * 取一条播放直链。
+   *
+   * 这一条是**必须**的，不是优化：`<video>` / `<audio>` 的 `src` 只有一个 URL，
+   * 标签上没有地方写 `Authorization` 头。把长期令牌拼进 URL 会让它进历史记录、
+   * 日志和 Referer —— 所以服务端给的是 5 分钟有效、绑定签发者身份的签名链接。
+   *
+   * 返回的 `url` 是相对地址，这里就拼上 baseUrl：
+   * 让每个调用方各拼一次，迟早会有一处忘掉或者拼错协议。
+   */
+  async mediaTicket(path: string, signal?: AbortSignal): Promise<MediaTicket> {
+    const res = await this.request<MediaTicket>('GET', '/api/v1/media/ticket', { query: { path }, signal });
+    return { ...res, url: res.url.startsWith('http') ? res.url : `${this.baseUrl}${res.url}` };
   }
 
   // —— 上传 ——

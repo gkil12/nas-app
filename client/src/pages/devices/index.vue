@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
+import { useStartupLoad } from '../../platform/startup';
 import AppHeader from '../../components/AppHeader.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import { useConnectionStore } from '../../stores/connection';
+import { useSessionStore } from '../../stores/session';
 import { useSettingsStore } from '../../stores/settings';
 import { formatCount, formatRelative } from '../../shared/human';
 import { NasError } from '../../api/errors';
@@ -30,13 +32,15 @@ import InviteSheet from '../../components/InviteSheet.vue';
  *    比省一行数据重要得多。彻底删除需要显式再确认一次。
  */
 const connection = useConnectionStore();
+const session = useSessionStore();
 const settings = useSettingsStore();
 
 const tokens = ref<DeviceToken[]>([]);
 const meta = ref<{ count: number; active: number; max: number } | null>(null);
 const devices = ref<PairedDevice[]>([]);
 const members = ref<NasUser[]>([]);
-const loading = ref(false);
+const startup = useStartupLoad();
+const { loading, waiting: startupWaiting, timedOut: startupTimedOut } = startup;
 const loadError = ref('');
 const busyId = ref('');
 
@@ -67,38 +71,38 @@ onShow(() => {
 });
 
 async function load(): Promise<void> {
-  const client = connection.client;
-  if (!client) return;
-  loading.value = true;
-  loadError.value = '';
-  rootOnlyBlocked.value = false;
-  try {
-    const [t, d, u] = await Promise.all([
-      client.listTokens(),
-      client.listDevices().catch(() => ({ devices: [] })),
-      client.listUsers().catch(() => ({ users: [] })),
-    ]);
-    tokens.value = t.tokens;
-    meta.value = { count: t.count, active: t.active, max: t.max };
-    devices.value = d.devices;
-    members.value = u.users;
-  } catch (e) {
-    // 403 ROOT_ONLY 是预期中的情况（当前用的是设备令牌），要给出可行动的指引，
-    // 而不是甩一句「无权限」让用户以为坏了
-    if (e instanceof NasError && (e.code === 'ROOT_ONLY' || e.status === 403)) {
-      rootOnlyBlocked.value = true;
-      try {
-        const d = await client.listDevices();
-        devices.value = d.devices;
-      } catch {
-        devices.value = [];
+  await startup.run(async (isCurrent) => {
+    const client = session.authClient;
+    if (!client) return;
+    loadError.value = '';
+    rootOnlyBlocked.value = false;
+    try {
+      const [t, d, u] = await Promise.all([
+        client.listTokens(),
+        client.listDevices().catch(() => ({ devices: [] })),
+        client.listUsers().catch(() => ({ users: [] })),
+      ]);
+      if (!isCurrent()) return;
+      tokens.value = t.tokens;
+      meta.value = { count: t.count, active: t.active, max: t.max };
+      devices.value = d.devices;
+      members.value = u.users;
+    } catch (e) {
+      if (!isCurrent()) return;
+      // 当前用设备令牌时保留原有权限指引，并读取可见设备。
+      if (e instanceof NasError && (e.code === 'ROOT_ONLY' || e.status === 403)) {
+        rootOnlyBlocked.value = true;
+        try {
+          const d = await client.listDevices();
+          if (isCurrent()) devices.value = d.devices;
+        } catch {
+          if (isCurrent()) devices.value = [];
+        }
+        return;
       }
-      return;
+      loadError.value = e instanceof Error ? e.message : String(e);
     }
-    loadError.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loading.value = false;
-  }
+  });
 }
 
 // —— 列表派生 ——
@@ -154,7 +158,7 @@ function defaultDeviceName(): string {
 }
 
 async function create(): Promise<void> {
-  const client = connection.client;
+  const client = session.authClient;
   const name = newName.value.trim();
   if (!client || !name) return;
   busyId.value = 'create';
@@ -172,7 +176,7 @@ async function create(): Promise<void> {
 }
 
 async function rotate(t: DeviceToken): Promise<void> {
-  const client = connection.client;
+  const client = session.authClient;
   if (!client) return;
   busyId.value = t.id;
   try {
@@ -188,7 +192,7 @@ async function rotate(t: DeviceToken): Promise<void> {
 }
 
 function revoke(t: DeviceToken): void {
-  const client = connection.client;
+  const client = session.authClient;
   if (!client) return;
   uni.showModal({
     title: '吊销这把令牌',
@@ -216,7 +220,7 @@ function revoke(t: DeviceToken): void {
 }
 
 async function restore(t: DeviceToken): Promise<void> {
-  const client = connection.client;
+  const client = session.authClient;
   if (!client) return;
   busyId.value = t.id;
   try {
@@ -231,7 +235,7 @@ async function restore(t: DeviceToken): Promise<void> {
 }
 
 function purge(t: DeviceToken): void {
-  const client = connection.client;
+  const client = session.authClient;
   if (!client) return;
   uni.showModal({
     title: '彻底删除记录',
@@ -259,7 +263,7 @@ function purge(t: DeviceToken): void {
 }
 
 async function rename(t: DeviceToken): Promise<void> {
-  const client = connection.client;
+  const client = session.authClient;
   if (!client) return;
   uni.showModal({
     title: '重命名',
@@ -330,8 +334,11 @@ function closeInvite(): void {
         @action="load"
       />
 
+      <view v-if="startupWaiting" class="card startup-state">
+        <view class="note" style="margin: 0">{{ startupTimedOut ? '正在连接 NAS，请稍候…' : '正在读取…' }}</view>
+      </view>
       <EmptyState
-        v-if="!connection.client"
+        v-else-if="!connection.client"
         icon="☁"
         title="还没有连上 NAS"
         desc="设备与令牌都记在 NAS 上，连上之后才能管理。"

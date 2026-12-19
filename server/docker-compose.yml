@@ -13,16 +13,16 @@ services:
 
       # ── 落点映射 ──────────────────────────────────────────────────────────
       # 写法 virtual:disk，逗号分隔可配多条；也接受 JSON 数组。
-      #   virtual = App 里看到的路径，刻意对齐 DSM File Station 里的共享文件夹名
+      #   virtual = App 里看到的路径，可按需与共享文件夹名保持一致
       #   disk    = 容器内实际路径，由下面 volumes 对应挂进来
-      # 群晖共享文件夹 /chunchu 物理上在 /volume2/chunchu，两者刻意保持可区分 ——
-      # 这样 App 里显示的路径和在 DSM 里看到的完全一致，不用做心算。
+      # 将 NAS_ROOTS 虚拟路径映射到 NAS 上的真实目录，按部署环境修改。
+      # 这样 App 里显示的路径和在 DSM 里看到的完全一致。
       #
       # 走环境变量（本行）与走 config.json 二选一，环境变量优先。
       # 用环境变量的好处：在 DSM 的 Container Manager 图形界面里就能改，不必 SSH 编辑文件。
-      NAS_ROOTS: "/chunchu:/volume2/chunchu"
+      NAS_ROOTS: "/nas-data:/volume2/nas-data"
 
-      NAS_DEFAULT_TARGET: /chunchu/手机备份
+      NAS_DEFAULT_TARGET: /nas-data/手机备份
       NAS_CHUNK_SIZE: "4194304"
       TZ: Asia/Shanghai
 
@@ -59,22 +59,20 @@ services:
       # ENGINE_SESSION_TTL_MS: "21600000"        # 我们自己缓存引擎会话的时长（默认 6 小时）
       # ENGINE_TIMEOUT_MS: "15000"               # 单次转发超时
 
-    # 群晖共享文件夹的属主不是 root。DSM File Station 里看到 chunchu 的属主是 gk，
-    # 但「用户名」和「uid」不是一回事：SSH 到 NAS 执行 `id gk` 拿到真实 uid，
-    # 再替换下面这行。填错的表现是文件能写进去但 DSM 里属主显示异常、且无法删除。
-    user: "1026:100"
+    # 共享目录通常由普通 NAS 用户拥有。请先在 NAS 上执行 `id <用户名>`，
+    # 再通过 NAS_UID / NAS_GID 或下面的 user 设置实际 uid 与 gid。
+    user: "${NAS_UID:-1000}:${NAS_GID:-100}"
 
-    # 每个落点一条挂载，宿主路径与容器路径保持同名 —— 服务端配置里的 disk 就填右边那个。
+      # 每个落点一条挂载；服务端配置里的 disk 就填容器内的目标路径。
     # 左边是 NAS 上的真实物理路径，右边是容器内看到的路径，两者刻意写成一样，
     # 这样 SSH 进容器排查时看到的路径和 DSM 里一致，不用做心算。
     volumes:
-      # 元数据库、分片暂存、回收站。放在 docker 共享文件夹里（volume1）
+      # 元数据库、分片暂存、回收站；放在 NAS 的应用数据目录。
       - /volume1/docker/nas_app/data:/data
 
-      # 对应 NAS_ROOTS 里的 /chunchu → /volume2/chunchu。
-      # 注意源在 volume2，与上面的 volume1 不同卷 —— 跨卷是允许的，互不影响。
-      # 服务端的秒传在同卷内走硬链接；跨卷自动退化为本地复制（手机仍然零流量）。
-      - /volume2/chunchu:/volume2/chunchu
+      # 对应 NAS_ROOTS 里的 /nas-data → /volume2/nas-data。
+      # 共享文件路径按部署环境配置。跨卷秒传会自动退化为本地复制。
+      - ${NAS_SHARE_PATH:-/volume2/nas-data}:/volume2/nas-data
 
       # 想改用 config.json 而不是环境变量？先让文件存在，再取消下面这行注释，
       # 同时删掉上面那行 NAS_ROOTS：

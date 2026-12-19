@@ -62,7 +62,8 @@ src/
 │   ├── source.ts     SourceAdapter：从哪儿读字节
 │   ├── uploader.ts   单文件状态机（checking → hashing → uploading → verifying → done）
 │   ├── queue.ts      并发调度 + 退避重试 + 暂停恢复，事件式通知
-│   └── connection.ts 双地址并发探测，近似平手时选内网
+│   ├── linkLayer.ts   链接层：七种链路同池并发探测 → 选最快可用 + 自动回退
+│   └── connection.ts  旧入口（re-export linkLayer，保持兼容）
 │
 ├── platform/    平台适配层 —— 只有这里知道 uni 的存在
 │   ├── uni-source.ts    读字节、选文件、浏览沙盒目录（H5 的 Blob 也在这里）

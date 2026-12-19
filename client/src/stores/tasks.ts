@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef, toRaw } from 'vue';
 import { TransferQueue, type QueueStats, type TaskItem } from '../core/queue';
 import type { SourceAdapter, SourceFile } from '../core/source';
 import { createUniSource, HandleRegistry, isBlobKey, type UniHandle } from '../platform/uni-source';
@@ -11,6 +11,7 @@ import {
 } from '../shared/crypto';
 import {
   createMediaSource,
+  isAndroid,
   isMediaKey,
   selectMediaBridge,
   type NativeMediaBridge,
@@ -32,7 +33,7 @@ export { DIR_KEY_PREFIX, dirKeyOf, isDirKey, parseDirKey };
 import { resolveRemotePath, type TargetSpec } from '../shared/plan';
 import { useConnectionStore } from './connection';
 import { useSettingsStore } from './settings';
-import { loadDirHandles, saveDirHandles } from '../platform/storage';
+import { loadDirHandles, saveDirHandles, type PersistedTask } from '../platform/storage';
 
 const EMPTY_STATS: QueueStats = {
   pending: 0,
@@ -55,7 +56,7 @@ const EMPTY_STATS: QueueStats = {
  *
  * 三个关键点：
  *
- * ① **事件式更新，不是全量刷新**。队列发 `task` 事件时只替换数组里的那一条，
+ * ① **事件式更新，不是全量刷新**。队列发 `task` 事件时只更新该行变动的字段，
  *    发 `bulk` 时才重建整个数组。两万个待备份文件时这是「能用」与「卡死」的差别。
  *
  * ② **统计数值节流到 4 Hz**。queue.stats() 是 O(n) 的，进度每变一次算一遍没有必要，
@@ -227,22 +228,87 @@ export const useTasksStore = defineStore('tasks', () => {
     return remaining / speed;
   });
 
-  function rebuildIndex(): void {
+  // 首页只显示五行。按结束时间降序，同毫秒沿用入队顺序。
+  const recentIndices = shallowRef<number[]>([]);
+  function insertRecent(top: number[], rows: TaskItem[], i: number): void {
+    const time = rows[i].finishedAt;
+    if (!time) return;
+    let pos = 0;
+    while (pos < top.length) {
+      const j = top[pos];
+      const other = rows[j].finishedAt ?? 0;
+      if (time > other || (time === other && i < j)) break;
+      pos++;
+    }
+    if (pos >= 5) return;
+    top.splice(pos, 0, i);
+    if (top.length > 5) top.pop();
+  }
+
+  function scanRecent(rows: TaskItem[]): number[] {
+    const top: number[] = [];
+    for (let i = 0; i < rows.length; i++) insertRecent(top, rows, i);
+    return top;
+  }
+
+  const recentTasks = computed(() => recentIndices.value.map(i => tasks.value[i]));
+
+  // 按状态变化失效，避免 Vue 为整队每一项建立 state 依赖。
+  const stateRevision = ref(0);
+  function queuePage(limit: number) {
+    void stateRevision.value;
+    const rows = tasks.value;
+    const raw = toRaw(rows);
+    const counts = { active: 0, failed: 0, done: 0 };
+    const active: TaskItem[] = [], failed: TaskItem[] = [], done: TaskItem[] = [], running: TaskItem[] = [];
+    let canceled = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const state = raw[i].state;
+      if (state === 'pending' || state === 'running') {
+        counts.active++;
+        if (active.length < limit) active.push(rows[i]);
+        if (state === 'running') running.push(rows[i]);
+      } else if (state === 'failed') {
+        counts.failed++;
+        if (failed.length < limit) failed.push(rows[i]);
+      } else {
+        counts.done++;
+        if (done.length < limit) done.push(rows[i]);
+        if (state === 'canceled') canceled++;
+      }
+    }
+    return { counts, active, failed, done, running, canceled };
+  }
+
+  function rebuildTasks(q: TransferQueue): void {
     indexById.clear();
-    tasks.value.forEach((t, i) => indexById.set(t.id, i));
+    const rows: TaskItem[] = [];
+    for (const task of q.values()) {
+      indexById.set(task.id, rows.length);
+      rows.push({ ...task });
+    }
+    tasks.value = rows;
+    recentIndices.value = scanRecent(rows);
   }
 
   function scheduleStats(): void {
     if (statsTimer) return;
     statsTimer = setTimeout(() => {
       statsTimer = null;
-      if (queue.value) stats.value = queue.value.stats();
+      if (queue.value) {
+        const next = queue.value.stats();
+        stats.value = next;
+        // `active` means the scheduler is still working. Clear it once every task
+        // is terminal so the queue page does not keep showing a running/paused
+        // state after a successful backup has finished.
+        if (next.running === 0 && next.pending === 0) active.value = false;
+      }
     }, 250);
   }
 
   function sampleSpeed(task: TaskItem): void {
     if (task.state !== 'running') {
-      if (speeds.value[task.id]) {
+      if (task.id in speeds.value) {
         const next = { ...speeds.value };
         delete next[task.id];
         speeds.value = next;
@@ -277,6 +343,8 @@ export const useTasksStore = defineStore('tasks', () => {
     const limitKbps = Number(settings.policy.uploadLimitKbps) || 0;
     const rateLimit = limitKbps > 0 ? createRateLimiter(Math.round((limitKbps * 1000) / 8)) : undefined;
 
+    // Android 只跑一个文件、一次原生读取，最多两片在途以覆盖网络等待。
+    const android = isAndroid();
     const q = new TransferQueue({
       client,
       source: source.value,
@@ -285,26 +353,53 @@ export const useTasksStore = defineStore('tasks', () => {
       deviceName: `${settings.isApp ? '手机' : 'H5'}-${settings.deviceId.slice(-4)}`,
       platform: settings.platformName,
       preferredChunkSize: connection.serverChunkSize,
-      chunkConcurrency: 3,
+      chunkConcurrency: android ? 2 : 3,
+      serialChunkReads: android,
       rateLimit,
       onProgress: (task) => sampleSpeed(task),
-    });
+    }, android ? { concurrency: 1 } : {});
 
+    // 原生读取会在一个分片内多次上报。只合并 UI 更新，队列内部保留每个进度点。
+    const published = new Map<string, { at: number; phase: TaskItem['phase'] }>();
     q.subscribe((event) => {
       if (event.kind === 'bulk') {
-        tasks.value = q.snapshot();
-        rebuildIndex();
+        published.clear();
+        rebuildTasks(q);
         scheduleStats();
         return;
+      }
+      const task = event.task;
+      if (task.state === 'running') {
+        const now = Date.now();
+        const last = published.get(task.id);
+        if (last && last.phase === task.phase && now - last.at < 180) return;
+        published.set(task.id, { at: now, phase: task.phase });
+      } else {
+        published.delete(task.id);
+        sampleSpeed(task);
       }
       const i = indexById.get(event.task.id);
       if (i === undefined) {
         // 事件先于 bulk 到达（新增任务的首次状态变更），退化为重建
-        tasks.value = q.snapshot();
-        rebuildIndex();
+        rebuildTasks(q);
       } else {
-        // 只替换这一条：新对象身份让 Vue 精确重渲染该行，其余行不动
-        tasks.value[i] = { ...event.task };
+        // 保持行引用稳定，纯进度变化无需重新分组全部任务或重排首页最近记录。
+        const row = tasks.value[i];
+        const before = row.finishedAt;
+        const oldState = row.state;
+        Object.assign(row, task);
+        if (oldState !== row.state) stateRevision.value++;
+        if (before !== task.finishedAt) {
+          const rows = toRaw(tasks.value);
+          const top = recentIndices.value;
+          if (before && top.includes(i) && (!task.finishedAt || task.finishedAt < before)) {
+            recentIndices.value = scanRecent(rows);
+          } else if (task.finishedAt) {
+            const next = top.filter(j => j !== i);
+            insertRecent(next, rows, i);
+            if (next.includes(i)) recentIndices.value = next;
+          }
+        }
       }
       // 顺带登记墓碑。这里存的是**队列内部那个对象**（会被原地改写），
       // 所以详情页即使晚几步打开，看到的也是最新状态而不是一份冻结的快照。
@@ -366,6 +461,7 @@ export const useTasksStore = defineStore('tasks', () => {
     if (!q) return false;
     active.value = true;
     q.start();
+    scheduleStats();
     return true;
   }
 
@@ -389,7 +485,22 @@ export const useTasksStore = defineStore('tasks', () => {
   }
 
   function clearFinished(): number {
-    const n = queue.value?.clearFinished() ?? 0;
+    const q = queue.value;
+    if (!q) return 0;
+    const before = toRaw(tasks.value);
+    const n = q.clearFinished();
+    if (n && (plainSource.registry.size || encryption.plainSizes.size)) {
+      // 同一个文件可在多个来源中排队。仅释放已移除且没有其它任务使用的键。
+      const removed = new Set<string>();
+      for (const task of before) {
+        if (!indexById.has(task.id)) removed.add(task.file.key);
+      }
+      for (const task of q.values()) removed.delete(task.file.key);
+      for (const key of removed) {
+        plainSource.registry.delete(key);
+        encryption.plainSizes.delete(key);
+      }
+    }
     persistPending();
     return n;
   }
@@ -403,21 +514,13 @@ export const useTasksStore = defineStore('tasks', () => {
   function persistPending(): void {
     const q = queue.value;
     if (!q) return;
-    settings.persistQueue(
-      q
-        .snapshot()
-        .filter((t) => t.state === 'pending' || t.state === 'running')
-        .map((t) => ({
-          sourceId: t.sourceId,
-          key: t.file.key,
-          name: t.file.name,
-          size: t.file.size,
-          mtime: t.file.mtime,
-          albumName: t.file.albumName,
-          takenAt: t.file.takenAt,
-          remotePath: t.remotePath,
-        })),
-    );
+    const pending: PersistedTask[] = [];
+    for (const { state, sourceId, file, remotePath } of q.values()) {
+      if ((state !== 'pending' && state !== 'running') || isBlobKey(file.key)) continue;
+      const { key, name, size, mtime, albumName, takenAt } = file;
+      pending.push({ sourceId, key, name, size, mtime, albumName, takenAt, remotePath });
+    }
+    settings.persistQueue(pending);
   }
 
   /** 冷启动恢复：服务端位图记着已收分片，所以重新入队就等于续传 */
@@ -426,20 +529,12 @@ export const useTasksStore = defineStore('tasks', () => {
     if (!pending.length) return 0;
     const q = ensureQueue();
     if (!q) return 0;
-    let restored = 0;
-    for (const p of pending) {
-      // H5 选的 File 句柄只在内存，冷启动后必然读不到字节。正常路径由队列页
-      // 在 H5 上直接丢弃整份待办，这里是兜底：即便有 blob key 漏进来也不入队，
-      // 免得它被当成本地路径去打开、报一句让人摸不着头脑的「源文件已不存在」。
-      if (isBlobKey(p.key)) continue;
-      q.enqueue(
-        p.sourceId,
-        { key: p.key, name: p.name, size: p.size, mtime: p.mtime, albumName: p.albumName, takenAt: p.takenAt },
-        p.remotePath,
-      );
-      restored += 1;
-    }
-    return restored;
+    // H5 的 Blob 句柄无法跨进程恢复。其余待办一次入队，只建一次索引。
+    return q.enqueueMany(pending.filter(p => !isBlobKey(p.key)).map(p => ({
+      sourceId: p.sourceId,
+      file: { key: p.key, name: p.name, size: p.size, mtime: p.mtime, albumName: p.albumName, takenAt: p.takenAt },
+      remotePath: p.remotePath,
+    })));
   }
 
   /** H5 端把 File 对象登记进来，因为 File 无法序列化进 SourceFile.key */
@@ -474,6 +569,8 @@ export const useTasksStore = defineStore('tasks', () => {
     source,
     queue,
     tasks,
+    recentTasks,
+    queuePage,
     stats,
     speeds,
     active,

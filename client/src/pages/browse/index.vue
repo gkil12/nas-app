@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { onLoad } from '@dcloudio/uni-app';
+import { onLoad, onShow } from '@dcloudio/uni-app';
+import { useStartupLoad } from '../../platform/startup';
 import AppHeader from '../../components/AppHeader.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import { useConnectionStore } from '../../stores/connection';
@@ -21,23 +22,16 @@ import type { RemoteFile } from '../../api/types';
  */
 const connection = useConnectionStore();
 
-/** 与服务端 TYPE_ORDER 一致；用于筛选 chips 与颜色 */
+/** 与服务端 TYPE_ORDER 一致 */
 const ARCHIVE_TYPES = ['图片', '视频', '音频', '文档', '压缩包', '其他'] as const;
-const TYPE_COLOR: Record<string, string> = {
-  图片: '#0e9c8a',
-  视频: '#378add',
-  音频: '#8b5cf6',
-  文档: '#ef9f27',
-  压缩包: '#e24b4a',
-  其他: '#8e99a8',
-};
 
 const keyword = ref('');
 const type = ref('');
 const device = ref('');
 const rows = ref<RemoteFile[]>([]);
 const total = ref(0);
-const loading = ref(false);
+const startup = useStartupLoad();
+const { loading, waiting: startupWaiting, timedOut: startupTimedOut } = startup;
 const loadingMore = ref(false);
 const error = ref('');
 const hasMore = ref(false);
@@ -54,52 +48,57 @@ onLoad((query) => {
   const d = query?.device as string | undefined;
   if (t && (ARCHIVE_TYPES as readonly string[]).includes(t)) type.value = t;
   if (d) device.value = d;
+});
+
+onShow(() => {
   if (hasFilter.value) void run(true);
+  else void startup.run(async () => {});
 });
 
 async function run(reset: boolean): Promise<void> {
-  const client = connection.client;
-  if (!client) {
-    error.value = '还没有连上 NAS';
-    return;
-  }
-  const q = keyword.value.trim();
-  if (!q && !type.value && !device.value) {
-    rows.value = [];
-    total.value = 0;
-    hasMore.value = false;
-    searched.value = false;
-    return;
-  }
-  if (q && q.length < 2) {
-    error.value = '搜索词至少 2 个字符';
-    return;
-  }
-  if (reset) {
-    rows.value = [];
-    total.value = 0;
-    hasMore.value = false;
-  }
-  error.value = '';
-  loading.value = true;
-  try {
-    const r = await client.search({
-      q: q || undefined,
-      type: type.value || undefined,
-      device: device.value || undefined,
-      limit: PAGE,
-      offset: reset ? 0 : rows.value.length,
-    });
-    rows.value = reset ? r.files : [...rows.value, ...r.files];
-    total.value = r.total;
-    hasMore.value = r.hasMore;
-    searched.value = true;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loading.value = false;
-    loadingMore.value = false;
-  }
+  await startup.run(async (isCurrent) => {
+    const client = connection.client;
+    if (!client) {
+      error.value = '还没有连上 NAS';
+      return;
+    }
+    const q = keyword.value.trim();
+    if (!q && !type.value && !device.value) {
+      rows.value = [];
+      total.value = 0;
+      hasMore.value = false;
+      searched.value = false;
+      return;
+    }
+    if (q && q.length < 2) {
+      error.value = '搜索词至少 2 个字符';
+      return;
+    }
+    if (reset) {
+      rows.value = [];
+      total.value = 0;
+      hasMore.value = false;
+    }
+    error.value = '';
+    try {
+      const r = await client.search({
+        q: q || undefined,
+        type: type.value || undefined,
+        device: device.value || undefined,
+        limit: PAGE,
+        offset: reset ? 0 : rows.value.length,
+      });
+      if (!isCurrent()) return;
+      rows.value = reset ? r.files : [...rows.value, ...r.files];
+      total.value = r.total;
+      hasMore.value = r.hasMore;
+      searched.value = true;
+    } catch (e) {
+      if (isCurrent()) error.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (isCurrent()) loadingMore.value = false;
+    }
+  });
 }
 
 function search(): void {
@@ -133,19 +132,22 @@ function openConnect(): void {
   uni.navigateTo({ url: '/pages/connect/index' });
 }
 
-const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他'] : TYPE_COLOR['其他']);
 </script>
 
 <template>
-  <view class="page">
+  <view class="page browse-page">
     <view class="body">
       <AppHeader
+        back
         title="找文件"
         :subtitle="total ? `${total} 个文件` : '在 NAS 上找文件'"
       />
 
+      <view v-if="startupWaiting" class="card startup-state">
+        <view class="note" style="margin: 0">{{ startupTimedOut ? '正在连接 NAS，请稍候…' : '正在读取…' }}</view>
+      </view>
       <EmptyState
-        v-if="!connection.client"
+        v-else-if="!connection.client"
         icon="☁"
         title="还没有连上 NAS"
         desc="搜索与浏览的对象都在你的 NAS 上，连上之后才能找。"
@@ -156,17 +158,18 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
       <template v-else>
         <!-- 搜索框 -->
         <view class="searchbox">
-          <text class="sico">⌕</text>
+          <image class="sico" src="/static/nav/search.svg" aria-hidden="true" />
           <input
             v-model="keyword"
             class="sin"
             type="text"
             confirm-type="search"
+            aria-label="搜索备份文件"
             placeholder="输入文件名关键词，至少 2 个字"
             :adjust-position="true"
             @confirm="search"
           />
-          <text v-if="keyword" class="sx" @tap="keyword = ''; search()">✕</text>
+          <text v-if="keyword" class="sx" role="button" aria-label="清空搜索" @tap="keyword = ''; search()">×</text>
         </view>
 
         <!-- 类型快捷筛选 -->
@@ -176,9 +179,10 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
             :key="t"
             class="chip"
             :class="{ on: type === t }"
+            role="button"
+            :aria-pressed="type === t"
             @tap="pickType(t)"
           >
-            <text class="cdot" :style="{ background: TYPE_COLOR[t] }" />
             {{ t }}
           </view>
         </view>
@@ -200,7 +204,6 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
 
           <view v-if="rows.length" class="rows">
             <view v-for="f in rows" :key="f.path" class="row">
-              <text class="fdot" :style="{ background: colorOf(f.type) }" />
               <view class="main">
                 <view class="n">{{ f.name }}</view>
                 <view class="m">
@@ -208,12 +211,12 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
                 </view>
                 <view class="m path">{{ f.path }}</view>
               </view>
-              <text class="badge">{{ f.uploadedAt ? formatRelative(f.uploadedAt) : '' }}</text>
+              <text class="uploaded">{{ f.uploadedAt ? formatRelative(f.uploadedAt) : '' }}</text>
             </view>
           </view>
 
-          <view v-else-if="!loading" class="rows" style="margin-top: 14px">
-            <EmptyState icon="○" title="没有匹配的文件" desc="换个关键词，或清掉类型筛选再试。" />
+          <view v-else-if="!loading" class="search-empty">
+            <EmptyState icon="⌕" title="没有匹配的文件" desc="换个关键词，或清掉类型筛选再试。" />
           </view>
 
           <view v-if="hasMore" class="btn ghost" style="margin-top: 14px" @tap="loadMore">
@@ -223,11 +226,11 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
           <view v-if="loading" class="note" style="margin-top: 14px">正在搜索…</view>
         </template>
 
-        <view v-else class="rows" style="margin-top: 14px">
+        <view v-else class="search-empty">
           <EmptyState
             icon="⌕"
-            title="搜一个关键词，或点上面的类型"
-            desc="在你备份到 NAS 上的所有文件里搜索，不限于某个目录。类型筛选与「统计」页用的是同一套分类。"
+            title="搜索所有备份"
+            desc="输入文件名的一部分，或点选上方的文件类型，即可跨目录查找。"
           />
         </view>
       </template>
@@ -240,14 +243,17 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
-  border-radius: var(--r-pill);
-  background: var(--glass);
-  margin-bottom: 12px;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: var(--r-lg);
+  background: var(--soft);
+  margin-bottom: 6px;
 }
+.searchbox:focus-within { box-shadow: inset 0 0 0 1px var(--primary); }
 .sico {
-  font-size: 16px;
-  color: var(--muted);
+  width: 20px;
+  height: 20px;
+  filter: var(--icon-filter);
   flex: none;
 }
 .sin {
@@ -258,35 +264,35 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
 }
 .sx {
   flex: none;
-  font-size: 13px;
-  color: var(--muted);
-  padding: 4px;
+  font-size: 21px;
+  color: var(--sub);
+  padding: 4px 12px;
+  margin-right: -10px;
 }
-.chips {
+.browse-page .chips {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 7px;
+  overflow-x: auto;
   margin-bottom: 12px;
 }
-.chip {
+.browse-page .chip {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
+  padding: 0 14px;
+  min-height: 40px;
+  border: 0;
   border-radius: var(--r-pill);
-  background: var(--glass-2);
-  font-size: 13px;
+  background: var(--paper);
+  box-shadow: none;
+  font-size: 14px;
   color: var(--sub);
 }
-.chip.on {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-.cdot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: none;
+.browse-page .chip.on {
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
 }
 .rowtool {
   display: flex;
@@ -297,22 +303,20 @@ const colorOf = (t?: string): string => (t ? TYPE_COLOR[t] ?? TYPE_COLOR['其他
   color: var(--muted);
 }
 .rowtool .act {
-  color: var(--primary);
+  padding: 10px 0;
+  color: var(--primary-dark);
 }
 .ico {
   font-size: 15px;
   flex: none;
 }
-.fdot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex: none;
-  margin-top: 4px;
-}
+.search-empty { margin-top: 24px; }
+.browse-page .rows { background: var(--paper); border: 0; box-shadow: none; border-radius: 20px; }
+.browse-page .row { align-items: flex-start; padding: 14px; }
+.uploaded { flex: none; padding-top: 3px; font-size: 12px; color: var(--muted); }
 .main .path {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   word-break: break-all;
 }
 </style>

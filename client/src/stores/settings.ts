@@ -24,7 +24,7 @@ import {
   type TargetMap,
 } from '../platform/storage';
 import { ledgerStorage } from '../platform/storage';
-import type { ConnectionProfile } from '../core/connection';
+import { hasConnectionTarget, type ConnectionProfile } from '../core/linkLayer';
 import { PLATFORM } from '../platform/uni-source';
 import { engineInUse, randomBytes, deriveMasterKey, SALT_LEN } from '../shared/crypto';
 
@@ -76,7 +76,9 @@ export const useSettingsStore = defineStore('settings', () => {
 
   const platformName = computed(() => PLATFORM.name);
   const isApp = computed(() => PLATFORM.isApp);
-  const hasProfile = computed(() => Boolean(profile.value?.lanUrl && profile.value?.token));
+  // 内网或公网**任一条**可用就算配对过：只有公网地址的档案（在外配的、或家里没固定 IP）
+  // 也是一等公民，不能因为 lanUrl 空着就当成「还没配置」而跳过自动连接。
+  const hasProfile = computed(() => Boolean(hasConnectionTarget(profile.value) && profile.value?.token));
   const ledgerBytes = computed(() => {
     // 让 ledgerBytes 依赖 ledgerCount，账本变动时才会重算
     void ledgerCount.value;

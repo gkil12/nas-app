@@ -160,6 +160,8 @@ export type QueueDeps = Omit<UploadDeps, 'signal' | 'onProgress'> & {
 export class TransferQueue {
   private readonly items = new Map<string, TaskItem>();
   private readonly order: string[] = [];
+  /** 只跳过已结束的连续前缀。暂停、退避和在途任务仍留在查找范围。 */
+  private firstUnfinished = 0;
   private readonly listeners = new Set<QueueListener>();
   private readonly concurrency: number;
   private readonly backoffBaseMs: number;
@@ -201,9 +203,14 @@ export class TransferQueue {
     return () => this.listeners.delete(fn);
   }
 
+  /** Map 按入队顺序迭代。同步读取期间不要增删任务。 */
+  values(): IterableIterator<TaskItem> {
+    return this.items.values();
+  }
+
   /** 稳定快照，按入队顺序。只在结构性变化后调用 */
   snapshot(): TaskItem[] {
-    return this.order.map((id) => this.items.get(id)).filter((t): t is TaskItem => Boolean(t));
+    return Array.from(this.values());
   }
 
   /**
@@ -251,6 +258,7 @@ export class TransferQueue {
       if (existing.state === 'done' || existing.state === 'skipped') return existing;
       // 落点变了要重新来：服务端按 remotePath 记账，改了就必须重新 init
       if (existing.remotePath !== remotePath) {
+        this.firstUnfinished = 0;
         existing.remotePath = remotePath;
         existing.state = 'pending';
         existing.done = 0;
@@ -317,7 +325,7 @@ export class TransferQueue {
     // 中断在传的：分片已落盘的不会丢，服务端位图记着，下次从缺口继续
     for (const [id, ac] of this.aborters) {
       ac.abort();
-      this.aborters.delete(id);
+      // 保留句柄直到 run 的 finally，快速点继续时不能让同一个文件并发跑两次。
       const task = this.items.get(id);
       if (task && task.state === 'running') task.state = 'pending';
     }
@@ -333,7 +341,6 @@ export class TransferQueue {
     const ac = this.aborters.get(id);
     if (ac) {
       ac.abort();
-      this.aborters.delete(id);
     }
     this.attemptAbortRemote(task);
     task.state = 'canceled';
@@ -359,6 +366,7 @@ export class TransferQueue {
     const task = this.items.get(id);
     if (!task || task.state === 'running' || task.state === 'done') return false;
     this.canceled.delete(id);
+    this.firstUnfinished = 0;
     task.state = 'pending';
     task.attempts = 0;
     task.error = undefined;
@@ -385,6 +393,7 @@ export class TransferQueue {
       n += 1;
     }
     if (n) {
+      this.firstUnfinished = 0;
       this.notifyBulk();
       void this.pump();
     }
@@ -393,16 +402,20 @@ export class TransferQueue {
 
   /** 清掉已完成/已跳过/已取消的，让列表回到「只有待办」的状态 */
   clearFinished(): number {
-    const drop = new Set<string>();
-    for (const task of this.items.values()) {
-      if (task.state === 'done' || task.state === 'skipped' || task.state === 'canceled') drop.add(task.id);
+    let keep = 0;
+    for (const id of this.order) {
+      const state = this.items.get(id)?.state;
+      if (state === 'done' || state === 'skipped' || state === 'canceled') {
+        this.items.delete(id);
+        this.canceled.delete(id);
+      } else this.order[keep++] = id;
     }
-    for (const id of drop) this.items.delete(id);
-    for (let i = this.order.length - 1; i >= 0; i -= 1) {
-      if (drop.has(this.order[i])) this.order.splice(i, 1);
-    }
-    if (drop.size) this.notifyBulk();
-    return drop.size;
+    const removed = this.order.length - keep;
+    if (!removed) return 0;
+    this.order.length = keep;
+    this.firstUnfinished = 0;
+    this.notifyBulk();
+    return removed;
   }
 
   dispose(): void {
@@ -420,10 +433,14 @@ export class TransferQueue {
 
   /** 挑下一个可跑的：pending 且退避时间已到 */
   private nextRunnable(now: number): TaskItem | null {
-    for (const id of this.order) {
+    for (let i = this.firstUnfinished; i < this.order.length; i += 1) {
+      const id = this.order[i];
       const task = this.items.get(id);
+      if (i === this.firstUnfinished && task?.state !== 'pending' && task?.state !== 'running') {
+        this.firstUnfinished += 1;
+      }
       if (!task || task.state !== 'pending') continue;
-      if (this.canceled.has(id)) continue;
+      if (this.canceled.has(id) || this.aborters.has(id)) continue;
       if (task.nextAttemptAt && task.nextAttemptAt > now) continue;
       return task;
     }
@@ -523,6 +540,7 @@ export class TransferQueue {
         ...this.deps,
         signal: ac.signal,
         onProgress: (p) => {
+          if (ac.signal.aborted) return;
           task.phase = p.phase;
           task.step = p.step;
           task.stepAt = Date.now();
@@ -563,13 +581,18 @@ export class TransferQueue {
       task.errorCode = isNas ? e.code : 'LOCAL_ERROR';
       task.retryable = isNas ? e.retryable : true;
 
-      if (this.canceled.has(task.id) || (isNas && e.kind === 'canceled')) {
+      // pause() 也会触发 AbortSignal。暂停后的读取返回时，它仍是待续传任务。
+      if (this.canceled.has(task.id)) {
         task.state = 'canceled';
         task.finishedAt = Date.now();
-      } else if (this.pausedFlag) {
-        // 暂停导致的中断不算失败，回到 pending 等 start
+      } else if (this.pausedFlag || this.aborters.get(task.id)?.signal.aborted) {
         task.state = 'pending';
         task.error = undefined;
+        task.errorCode = undefined;
+        task.attempts = Math.max(0, task.attempts - 1);
+      } else if (isNas && e.kind === 'canceled') {
+        task.state = 'canceled';
+        task.finishedAt = Date.now();
       } else if (task.retryable && task.attempts < (isNas ? e.retryBudget : this.maxAttempts)) {
         task.state = 'pending';
         task.nextAttemptAt = Date.now() + backoffDelay(task.attempts, { baseMs: this.backoffBaseMs });
@@ -584,7 +607,8 @@ export class TransferQueue {
       }
     } finally {
       this.aborters.delete(task.id);
-      this.notifyTask(task);
+      // 取消后可能已清理、甚至以同一 id 重新入队。旧请求不能覆盖新任务行。
+      if (this.items.get(task.id) === task) this.notifyTask(task);
     }
   }
 

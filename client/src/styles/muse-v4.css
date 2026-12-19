@@ -1,0 +1,294 @@
+/**
+ * 拾光 · Muse v4「明亮版」视觉层。
+ *
+ * 加载顺序：tokens → glass → wot-bridge → mobile → muse-v4。
+ * 只覆盖视觉令牌、形状、排版与微交互，不改数据、上传、导航与懒加载逻辑。
+ * 四套浅色主题（minimal / nature / warm / wedding）与深色模式都保留：
+ *  - 明亮靛蓝/薄荷主色只落在默认的 nature 主题；
+ *  - 其余三套沿用各自的 primary，只收口形状、圆角与动效；
+ *  - 深色覆盖在 mobile.css 中特异性更高，这里的浅色令牌不会盖掉它。
+ *
+ * 性能约定：新动效只用 transform / opacity，不做逐项 box-shadow 动画；
+ * Dock 的 backdrop blur 在 .perf-low / .perf-simple / data-mat="simple" 下关闭
+ * （此前 TabBar 的 @supports 规则硬编码了 blur，降级类关不掉）。
+ */
+
+:root {
+  --v4-indigo: #5358f5;
+  --v4-violet: #9a7df6;
+  --v4-mint: #4fd1b0;
+  --v4-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --tabbar-h: 64px;
+  --tabbar-gap: 12px;
+  --dock-fill: rgba(252, 252, 255, .75);
+  --dock-rim: rgba(255, 255, 255, .96);
+  --dock-lens: rgba(255, 255, 255, .78);
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-xl: 22px;
+  --sh-1: 0 6px 18px -12px rgba(58, 54, 150, .28);
+  --sh-2: 0 16px 34px -18px rgba(58, 54, 150, .42);
+  --surface-warm: #e8e9ff;
+  --surface-cool: #e1f7f1;
+  --decor-ink: #5b60f0;
+  --accent-ink: var(--primary-dark);
+  --accent-wash: var(--primary-soft);
+}
+
+/* 默认主题：v4 明亮靛蓝 + 薄荷。 */
+html[data-th="nature"] {
+  --bg: #f6f4ff;
+  --page-bg: var(--bg);
+  --paper: #fff;
+  --tint: #f1f0ff;
+  --text: #171c3d;
+  --ink: var(--text);
+  --sub: #575c80;
+  --muted: #686d8e;
+  --primary: #5358f5;
+  --primary-dark: #4145d6;
+  --primary-soft: #eceeff;
+  --primary-line: #c9ccff;
+  --soft: #eff0fc;
+  --track: #e6e8f7;
+  --line: #e7e7f4;
+  --edge-line: #d4d6eb;
+  --hair: rgba(60, 62, 130, .09);
+  --sage: #eef0fc;
+  --cta-bg: linear-gradient(135deg, #5964ff, #7d6af6);
+  --decor-ink: #5b60f0;
+  --st-running: linear-gradient(90deg, #5b66ff, #8d78f7);
+  --st-done: #14734f;
+  --danger: #b53135;
+  --accent-ink: var(--primary-dark);
+}
+
+/* 其余三套浅色主题保留各自色相，只换 v4 的渐变按钮。 */
+html[data-th="minimal"],
+html[data-th="warm"],
+html[data-th="wedding"] {
+  --cta-bg: linear-gradient(135deg, var(--primary), var(--primary-dark));
+  --decor-ink: var(--primary);
+  --st-running: var(--primary);
+}
+
+/* ─────────── 页面底色与排版 ─────────── */
+
+page {
+  background: var(--bg);
+}
+
+.page {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 85% 34% at 88% -6%, rgba(155, 152, 255, .26), transparent 70%),
+    radial-gradient(ellipse 70% 30% at -12% 22%, rgba(255, 190, 170, .14), transparent 72%),
+    radial-gradient(ellipse 70% 30% at 110% 62%, rgba(79, 209, 176, .10), transparent 72%);
+  background-repeat: no-repeat;
+}
+
+.page .hdr .ttl {
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -.6px;
+  color: var(--text);
+}
+
+.page .hdr .ttl .sub {
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+.page .sect {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -.2px;
+  color: var(--text);
+}
+
+.page .rows,
+.page .card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background: var(--paper);
+  box-shadow: var(--sh-1);
+}
+
+.page .btn {
+  border-radius: 16px;
+  font-weight: 650;
+  transition: transform .16s ease, opacity .16s ease;
+}
+
+.page .btn:not(.ghost):not(.danger):not(.disabled):not([disabled]) {
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  box-shadow: 0 12px 22px -14px rgba(75, 75, 225, .7);
+}
+
+.page .btn:not(.ghost):not(.danger):not(.disabled):not([disabled]):active {
+  transform: scale(.985);
+}
+
+/* ─────────── 分段控件（v4 滑块 280ms） ─────────── */
+
+.page .seg {
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--soft);
+}
+
+.page .seg .item {
+  border-radius: 11px;
+  transition: color .2s ease, background-color .28s var(--ease-out), transform .28s var(--ease-out);
+}
+
+.page .seg .item.on {
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  font-weight: 700;
+  box-shadow: 0 8px 14px -10px rgba(75, 75, 225, .8);
+}
+
+.page .seg.line-tabs {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.page .seg.line-tabs .item {
+  background: var(--paper);
+  color: var(--sub);
+  border: 1px solid var(--line);
+}
+
+.page .seg.line-tabs .item.on {
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  border-color: transparent;
+  box-shadow: 0 8px 14px -10px rgba(75, 75, 225, .7);
+}
+
+/* wot-ui 分段滑块：组件内联写了 0.2s，这里用 !important 才能收口为 v4 的 280ms。 */
+page .wd-segmented.wd-segmented .wd-segmented__slider {
+  transition: transform .28s cubic-bezier(.4, 0, .2, 1) !important;
+}
+
+/* 媒体分段（照片/视频/音乐）：收回 wot-bridge 的深色药丸，改为 v4 浅底滑轨。 */
+page .mseg.wd-segmented {
+  height: 40px;
+  padding: 4px;
+  gap: 0;
+  border-radius: 14px;
+  background: var(--soft);
+}
+
+page .mseg.wd-segmented .wd-segmented__item {
+  flex: 1;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 11px;
+  background: transparent;
+  box-shadow: none;
+}
+
+page .mseg.wd-segmented .wd-segmented__item-label {
+  height: 32px;
+  gap: 4px;
+  font-size: 13.5px;
+  color: var(--sub);
+  transition: color .2s ease;
+}
+
+page .mseg.wd-segmented .wd-segmented__item.is-active {
+  background: transparent;
+}
+
+page .mseg.wd-segmented .wd-segmented__item.is-active .wd-segmented__item-label {
+  color: var(--cta-fg);
+  font-weight: 700;
+}
+
+page .mseg.wd-segmented .wd-segmented__slider {
+  display: block;
+  border-radius: 11px;
+  background: var(--cta-bg);
+  box-shadow: 0 8px 14px -10px rgba(75, 75, 225, .8);
+}
+
+page .mseg.wd-segmented .mseg-n {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: .9;
+}
+
+page .mseg.wd-segmented .wd-segmented__item.is-active .mseg-n {
+  color: inherit;
+}
+
+/* 减弱动效 / 简化材质要能压过上面滑块过渡的 !important。 */
+@media (prefers-reduced-motion: reduce) {
+  page .wd-segmented.wd-segmented .wd-segmented__slider {
+    transition-duration: .001ms !important;
+  }
+}
+
+/* 选择器叠到 (0,4,0)+ 才能压过上面滑块的 !important 过渡。 */
+html[data-perf="simple"] .page .wd-segmented.wd-segmented .wd-segmented__slider,
+html[data-mat="simple"] .page .wd-segmented.wd-segmented .wd-segmented__slider,
+body.perf-simple .page .wd-segmented.wd-segmented .wd-segmented__slider,
+body.perf-low .page .wd-segmented.wd-segmented .wd-segmented__slider {
+  transition-duration: 0ms !important;
+}
+
+/* ─────────── 开关回弹（240ms） ─────────── */
+
+page .wd-switch.wd-switch {
+  --wot-switch-transition-duration: 240ms;
+}
+
+page .wd-switch.wd-switch .wd-switch__inner {
+  transition: background-color .2s ease, padding .24s var(--ease-out);
+}
+
+page .wd-switch.wd-switch .wd-switch__action {
+  transition: left 240ms cubic-bezier(.34, 1.56, .64, 1), transform 240ms cubic-bezier(.34, 1.56, .64, 1);
+  box-shadow: 0 2px 5px rgba(30, 28, 90, .18);
+}
+
+/* ─────────── 骨架 1.6s 水波 ─────────── */
+
+.page .skel {
+  border-radius: 10px;
+  background: rgba(120, 124, 180, .12);
+}
+
+.page .skel::after {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .7), transparent);
+  animation: skel-shimmer 1.6s ease-in-out infinite;
+}
+
+/* ─────────── 降级：真关掉 Dock 毛玻璃与装饰循环 ─────────── */
+
+body.perf-simple .dock-nav,
+body.perf-low .dock-nav,
+html[data-mat="simple"] .dock-nav,
+body.perf-simple .mini,
+body.perf-low .mini,
+html[data-mat="simple"] .mini {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background-color: var(--paper);
+}
+
+body.perf-simple .online-dot,
+body.perf-low .online-dot,
+body.perf-simple .skel::after,
+body.perf-low .skel::after {
+  animation: none;
+}

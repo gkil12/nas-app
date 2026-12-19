@@ -8,54 +8,78 @@
 
 :root {
   /* —— 品牌色 —— */
-  --primary: #0e9c8a;
-  --primary-dark: #0b7a6c;
-  --primary-soft: #e4f6f1;
-  --primary-line: #5fcdbb;
+  --primary: #496d58;
+  --primary-dark: #345641;
+  --primary-soft: #edf2e8;
+  --primary-line: #9db8a6;
 
   /* —— 语义色：状态语义贯穿全局，见下方注释 —— */
-  --info: #378add;
-  --info-soft: #e6f1fb;
-  --warn: #ef9f27;
-  --warn-soft: #faeeda;
-  --danger: #e24b4a;
-  --danger-soft: #fcebeb;
-  --danger-line: #f3c7c7;
+  --info: #466789;
+  --info-soft: #eaf0f8;
+  --warn: #9a7534;
+  --warn-soft: #f7efe0;
+  --danger: #b35b4e;
+  --danger-soft: #f9edea;
+  --danger-line: #e4c6bf;
 
-  --muted: #6b7889;
-  --sub: #55637a;
-  --text: #121a23;
+  --muted: #66755e;
+  --sub: #4a6350;
+  --text: #2d4437;
+  --ink: #2d4437;
+  --paper: #ffffff;
+  --sage: #edf2e8;
+  --tint: #fbfcf8;
+  --soft-ink: #647c5c;
+  --graphic: #b1c6a9;
+  --hero-bg: #edf1e6;
+  --mat-hero: linear-gradient(152deg, #3a5442 0%, #2d4437 54%, #23372c 100%);
+  --hero-fg: #f5f8f1;
+  --hero-sub: rgba(238, 244, 232, 0.64);
+  --hero-line: rgba(255, 255, 255, 0.15);
 
   /* —— 磨玻璃层 ——
      玻璃要有「可被模糊的内容」才显得出来。所以卡片是半透明白 + 背景色斑，
      真正让它立起来的是描边与上缘高光，不是模糊本身。 */
-  --glass: rgba(255, 255, 255, 0.58);
-  --glass-2: rgba(255, 255, 255, 0.42);
-  --glass-hi: rgba(255, 255, 255, 0.78);
-  --glass-brd: rgba(255, 255, 255, 0.8);
-  --glass-brd-2: rgba(255, 255, 255, 0.58);
-  --hair: rgba(16, 24, 40, 0.065);
-  --blur: saturate(185%) blur(20px);
-  --blur-s: saturate(175%) blur(13px);
-  --sh-in: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --sh-1: 0 1px 2px rgba(16, 24, 40, 0.03), 0 8px 22px -12px rgba(16, 24, 40, 0.16), var(--sh-in);
-  --sh-2: 0 16px 38px -20px rgba(16, 24, 40, 0.3), var(--sh-in);
+  --glass: var(--paper);
+  --glass-2: var(--tint);
+  --glass-hi: #ffffff;
+  --glass-brd: #e2e8de;
+  --glass-brd-2: #e2e8de;
+  --hair: rgba(45, 68, 55, 0.085);
+  --blur: none;
+  --blur-s: none;
+  --sh-in: none;
+  --sh-1: 0 1px 2px rgba(45, 68, 55, 0.04), 0 6px 18px -14px rgba(45, 68, 55, 0.22);
+  --sh-2: 0 18px 40px -26px rgba(45, 68, 55, 0.38);
+  --sh-sunk: inset 0 1px 2px rgba(45, 68, 55, 0.05);
 
-  --bg: #f1f5fa;
+  --bg: #f1f4ea;
   --card: var(--glass);
-  --line: var(--glass-brd);
-  --track: rgba(148, 163, 184, 0.26);
+  --line: #e2e8de;
+  --line-soft: var(--line);
+  --edge-line: #c9d5c1;
+  --track: rgba(45, 68, 55, 0.12);
+  --soft: rgba(45, 68, 55, 0.05);
+  --cta-bg: var(--primary);
+  --cta-fg: #ffffff;
+  --cta-sh: 0 1px 2px rgba(45, 68, 55, 0.14);
+  --btn-line: var(--line);
+  --btn-bg: var(--paper);
 
   /* —— 形状 ——
      分界线：点元素（按钮/标签/开关/胶囊）一律 999px；面元素（卡片/列表组）24px。
      容器全都做成胶囊会让页面失去「面」的稳定感，卡片反而会飘。 */
-  --r-sm: 10px;
-  --r-md: 14px;
-  --r-lg: 20px;
-  --r-xl: 24px;
+  --r-1: 16px;
+  --r-2: 12px;
+  --r-3: 8px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 12px;
+  --r-xl: 18px;
   --r-pill: 999px;
 
   --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --serif: 'Songti SC', 'STSong', 'Noto Serif CJK SC', SimSun, Georgia, serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* —— 字号刻度 ——
@@ -69,6 +93,9 @@
   --fs-xl: 17px;
   --fs-xxl: 20px;
   --fs-display: 22px;
+  --fs-title: 22px;
+  --fs-num: 26px;
+  --fs-hero: 38px;
 
   /* —— 间距刻度 ——
      与「胶囊 999px / 面 24px」的形状规则配套。间距只取 4 的倍数，
@@ -89,6 +116,8 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.4, 1.35, 0.55, 1);
   --ease-std: cubic-bezier(0.4, 0, 0.2, 1);
+  /* 导航胶囊专用：起手略快、落位轻微过冲。位移有重量感就不会读成「瞬移」 */
+  --ease-liquid: cubic-bezier(0.34, 1.22, 0.52, 1);
 
   /* —— 图表分类色 ——
      类型分布 / 堆叠条 / 设备排行共用同一套色。原来 stats 页硬编码一套，
@@ -107,7 +136,7 @@
   --content-max: 560px;
 
   /* —— 页面底色（整页渐变）—— 收到一个变量里，深色模式才好整体换掉 */
-  --page-bg: linear-gradient(165deg, #e7f0f8 0%, #e9eff7 38%, #f2ecf5 72%, #eaf1f8 100%);
+  --page-bg: var(--bg);
 
   /* —— 安全区 ——
      全面屏的 Home 指示条 / 手势条会盖住贴底元素，而 pages.json 全是自定义导航、
@@ -120,9 +149,13 @@
      TabBar 的真实高度（含内边距）与它距屏幕底的距离。
      需要让开 TabBar 的页面一律用 --tabbar-space 算，不要再手写 75px：
      那个数字是「67 + 8」心算出来的，改一次 TabBar 就会漏改每一页。 */
-  --tabbar-h: 67px;
+  --tabbar-h: 64px;
   --tabbar-gap: 8px;
   --tabbar-space: calc(var(--tabbar-h) + var(--tabbar-gap) + var(--safe-b));
+  --tabbar-glass: color-mix(in srgb, var(--paper) 80%, transparent);
+  /* 导航选中胶囊的表面。浅色是「被照亮的一块玻璃」，深色必须另给一支——
+     白 92% 落到深色底上会变成一颗发光的白药片。简化档直接退成主色浅底。 */
+  --nav-pill: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.58));
 
   /* —— 状态色语义 ——
      青绿 = 已完成 / 已落盘
@@ -135,6 +168,66 @@
   --st-pending: var(--warn);
   --st-idle: var(--muted);
   --st-failed: var(--danger);
+}
+
+/* Shared Shiguang paper palettes. Only the hue axis changes between palettes. */
+html[data-th="minimal"] {
+  --primary: #466789; --primary-dark: #34516d; --primary-soft: #eaf0f8; --primary-line: #9cafc4;
+  --bg: #eff2f8; --text: #293b52; --sub: #5f738d; --muted: #718197; --ink: #293b52;
+  --sage: #eaf0f8; --tint: #fafbfd; --soft-ink: #5f738d; --graphic: #acbfd5; --hero-bg: #eaf0f8;
+  --line: #e4e9f1; --line-soft: var(--line); --edge-line: #c9d5e4; --hair: rgba(41, 59, 82, .085);
+  --mat-hero: linear-gradient(152deg, #3d5a78 0%, #314f70 54%, #263c53 100%);
+}
+html[data-th="nature"], :root:not([data-th]) {
+  --primary: #496d58; --primary-dark: #345641; --primary-soft: #edf2e8; --primary-line: #9db8a6;
+  --bg: #f1f4ea; --text: #2d4437; --sub: #4a6350; --muted: #66755e; --ink: #2d4437;
+  --sage: #edf2e8; --tint: #fbfcf8; --soft-ink: #647c5c; --graphic: #b1c6a9; --hero-bg: #edf1e6;
+  --line: #e2e8de; --line-soft: var(--line); --edge-line: #c9d5c1; --hair: rgba(45, 68, 55, .085);
+  --mat-hero: linear-gradient(152deg, #3a5442 0%, #2d4437 54%, #23372c 100%);
+}
+html[data-th="warm"] {
+  --primary: #986c59; --primary-dark: #765342; --primary-soft: #f5ece5; --primary-line: #d1ad98;
+  --bg: #f7f0e8; --text: #49382f; --sub: #705b4d; --muted: #8b7668; --ink: #49382f;
+  --sage: #f5ece5; --tint: #fdfaf7; --soft-ink: #765f51; --graphic: #d6b9a8; --hero-bg: #f5ece5;
+  --line: #ece1d7; --line-soft: var(--line); --edge-line: #d9c5b7; --hair: rgba(73, 56, 47, .085);
+  --mat-hero: linear-gradient(152deg, #7a5644 0%, #604435 54%, #4e362c 100%);
+}
+html[data-th="wedding"] {
+  --primary: #426449; --primary-dark: #304e37; --primary-soft: #edf2e9; --primary-line: #a7b89b;
+  --bg: #f2f4ec; --text: #2f4333; --sub: #4d634d; --muted: #6e7a64; --ink: #2f4333;
+  --sage: #edf2e9; --tint: #fafbf7; --soft-ink: #5d7454; --graphic: #b8c7a8; --hero-bg: #edf2e9;
+  --line: #e3e8dc; --line-soft: var(--line); --edge-line: #cbd6c1; --hair: rgba(47, 67, 51, .085);
+  --mat-hero: linear-gradient(152deg, #365239 0%, #2a402e 54%, #1f3123 100%);
+}
+
+html[data-mat="simple"] {
+  --blur: none; --blur-s: none; --tabbar-glass: var(--paper);
+  --nav-pill: var(--primary-soft);
+  --line: var(--edge-line); --hair: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+html[data-theme="dark"] {
+  --paper: #1a231b; --glass: var(--paper); --glass-2: #202b21; --glass-hi: #263228;
+  --bg: #111811; --page-bg: var(--bg); --text: #e5ebdf; --sub: #c0cdb9; --muted: #a4b19c; --ink: #e5ebdf;
+  --line: #2b362a; --line-soft: var(--line); --edge-line: #39483a; --hair: rgba(255,255,255,.1);
+  --primary-soft: rgba(143,190,156,.14); --tabbar-glass: color-mix(in srgb, var(--paper) 86%, transparent);
+  --nav-pill: linear-gradient(180deg, rgba(255,255,255,.21), rgba(255,255,255,.085));
+  --hero-fg: #f5f8f1; --hero-sub: rgba(238,244,232,.64); --hero-line: rgba(255,255,255,.15);
+  --sh-1: 0 1px 2px rgba(0,0,0,.28); --sh-2: 0 18px 40px -28px rgba(0,0,0,.72);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    --paper: #1a231b; --glass: var(--paper); --glass-2: #202b21; --glass-hi: #263228;
+    --bg: #111811; --page-bg: var(--bg); --text: #e5ebdf; --sub: #c0cdb9; --muted: #a4b19c; --ink: #e5ebdf;
+    --line: #2b362a; --line-soft: var(--line); --edge-line: #39483a; --hair: rgba(255,255,255,.1);
+    --primary-soft: rgba(143,190,156,.14); --tabbar-glass: color-mix(in srgb, var(--paper) 86%, transparent);
+  --nav-pill: linear-gradient(180deg, rgba(255,255,255,.21), rgba(255,255,255,.085));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 }
 
 /* H5 与 App 的页面根节点。uni-app 里 `page` 就是页面本体 */
@@ -180,8 +273,11 @@ page {
 .perf-simple {
   --blur: none;
   --blur-s: none;
+  --tabbar-glass: rgba(255, 255, 255, 0.96);
+  --nav-pill: var(--primary-soft);
   --glass: rgba(255, 255, 255, 0.94);
   --glass-2: rgba(255, 255, 255, 0.9);
+  --tabbar-glass: var(--bg);
 }
 
 /**
@@ -237,6 +333,8 @@ page {
     --c-archive: #ee7372;
     --c-other: #8491a3;
 
-    --page-bg: linear-gradient(165deg, #0d1520 0%, #101a26 38%, #141626 72%, #0e1722 100%);
+    --page-bg: #0f1720;
+    --tabbar-glass: rgba(23, 32, 43, 0.76);
+    --nav-pill: linear-gradient(180deg, rgba(255,255,255,.21), rgba(255,255,255,.085));
   }
 }

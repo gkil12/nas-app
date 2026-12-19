@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { normalizeVirtual } from './safe-path.js';
+import { parseAccessRoutes } from './access.js';
 
 const SERVER_DIR = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -56,8 +57,8 @@ const defaultRoots = [{ virtual: '/volume1', disk: path.join(dataDir, 'storage')
  * 从环境变量解析根映射，给「不想编辑配置文件」的场景（典型是群晖 Container Manager）。
  * 两种写法都认：
  *
- *   NAS_ROOTS=/chunchu:/volume2/chunchu                  ← 简写，逗号分隔多条
- *   NAS_ROOTS=[{"virtual":"/chunchu","disk":"/volume2/chunchu"}]
+ *   NAS_ROOTS=/nas-data:/volume2/nas-data                ← 简写，逗号分隔多条
+ *   NAS_ROOTS=[{"virtual":"/nas-data","disk":"/volume2/nas-data"}]
  *
  * 简写按**第一个**冒号切分。容器内一律是 Linux 路径，不存在盘符歧义。
  */
@@ -91,8 +92,7 @@ const envRoots = parseRootsEnv(process.env.NAS_ROOTS || '');
 /**
  * 根目录映射：virtual 是「用户视角的 NAS 路径」，disk 是「容器内实际能看到的路径」。
  *
- * 为什么必须分开：群晖的共享文件夹 /photo 物理上在 /volume1/photo，而
- * /volume2/media 在另一块存储空间上。Docker 只能看到被显式挂载进来的路径，
+ * 为什么必须分开：共享文件夹虚拟名可与物理目录不同。Docker 只能看到被显式挂载进来的路径，
  * 所以每个根都要有一条独立的挂载声明，virtual 则负责把它们翻译成
  * 用户在 DSM File Station 里看到的那个样子。
  *
@@ -307,7 +307,7 @@ function resolveEngine() {
   try {
     parsed = new URL(String(url).trim());
   } catch {
-    throw new Error(`ENGINE_URL 不是合法 URL：${url}（形如 http://192.168.88.189:9842）`);
+    throw new Error(`ENGINE_URL 不是合法 URL：${url}（形如 http://nas.example.com:9842）`);
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`ENGINE_URL 只支持 http/https，收到：${parsed.protocol}`);
@@ -354,6 +354,48 @@ function resolveEngine() {
   };
 }
 
+/**
+ * 内建服务器中转（server/src/relay.js）的 NAS 侧配置。
+ *
+ * 三项都设了才启用：NAS_RELAY_PUBLIC_URL（公网 relay 基址）、NAS_RELAY_ROOM、
+ * NAS_RELAY_TOKEN。启用后 start() 会主动起 RelayAgent（outbound WebSocket 连 relay），
+ * /api/v1/ping 的 access.routes 自动多一条 kind:'relay' 的地址 —— 客户端不用手填。
+ * 不设就完全不起作用，老部署行为不变。
+ */
+function resolveRelay() {
+  const publicUrl = String(pick('NAS_RELAY_PUBLIC_URL', 'relayPublicUrl', '') ?? '').trim();
+  const room = String(pick('NAS_RELAY_ROOM', 'relayRoom', '') ?? '').trim();
+  const token = String(pick('NAS_RELAY_TOKEN', 'relayToken', '') ?? '').trim();
+  if (!publicUrl && !room && !token) return null;
+  if (!publicUrl || !room || !token) {
+    throw new Error('NAS_RELAY_PUBLIC_URL / NAS_RELAY_ROOM / NAS_RELAY_TOKEN 要一起设（缺一个都无法中转）');
+  }
+  let u;
+  try { u = new URL(publicUrl); } catch { throw new Error(`NAS_RELAY_PUBLIC_URL 不是合法 URL：${publicUrl}`); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('NAS_RELAY_PUBLIC_URL 只支持 http/https');
+  if (token.length < 16) throw new Error('NAS_RELAY_TOKEN 至少 16 个字符（它是公网中转端口的唯一凭据，别用短的口号）');
+  return {
+    publicUrl: `${u.origin}${u.pathname.replace(/\/+$/, '')}`,
+    room, token,
+    /** 可选：relay 转回的本地 nas-sync 基址。默认自动用 127.0.0.1:<NAS_PORT>（见 index.js）. */
+    targetUrl: String(pick('NAS_RELAY_TARGET', 'relayTarget', '') ?? '').trim() || null,
+  };
+}
+
+/**
+ * P2P 打洞信令（UDP rendezvous）。设 NAS_P2P_PORT 就在同一进程起一个 UDP rendezvous，
+ * 并作为 access.capabilities.p2pRendezvous 公布给客户端；设 NAS_P2P_RENDEZVOUS 也可以
+ * 指向外部已部署的 rendezvous（只公告不自建）。
+ */
+function resolveP2P() {
+  const rawPort = pick('NAS_P2P_PORT', 'p2pPort', '');
+  const port = rawPort === '' || rawPort === undefined ? 0 : Number(rawPort);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`NAS_P2P_PORT 不是合法端口：${rawPort}`);
+  const rendezvous = String(pick('NAS_P2P_RENDEZVOUS', 'p2pRendezvous', '') ?? '').trim() || null;
+  const token = String(pick('NAS_P2P_TOKEN', 'p2pToken', '') ?? '').trim();
+  return { port, rendezvous, token };
+}
+
 export const config = {
   serverDir: SERVER_DIR,
   port: Number(pick('NAS_PORT', 'port', 8686)),
@@ -379,6 +421,17 @@ export const config = {
   /** CORS 白名单。默认 ['*']（保持既有行为）；设 NAS_CORS_ORIGIN 可收紧 */
   corsOrigins: parseOrigins(pick('NAS_CORS_ORIGIN', 'corsOrigins', undefined)),
   /**
+   * 接入端点目录。运维把已经存在的 IPv6 / P2P / Tailscale / Cloudflare Tunnel / 中转地址
+   * 写在这里（NAS_ACCESS_ROUTES 或 config.json 的 accessRoutes），
+   * /api/v1/ping 的 access 块会把它交给客户端；写错任意一条都拒绝启动。
+   * 默认 [] —— 不配就没有「服务器告知的推荐地址」，老部署行为不变。
+   */
+  accessRoutes: parseAccessRoutes(pick('NAS_ACCESS_ROUTES', 'accessRoutes', undefined)),
+  /** 内建服务器中转（null = 未配，不启动 RelayAgent） */
+  relay: resolveRelay(),
+  /** P2P 打洞 rendezvous（port=0 且在自建时 = 未启用） */
+  p2p: resolveP2P(),
+  /**
    * 是否信任反代传来的 X-Forwarded-For。**默认不信任**。
    * 不信任时 `clientIp` 用 socket 的真实地址；信任时取 XFF 第一段。
    * 这个开关与限速强相关：默认信任的话，任何客户端都能伪造成千上万个假 IP
@@ -395,6 +448,14 @@ export const config = {
    * 去验证过期判定（不这么做就只能去改库，那是测不出来的）。
    */
   adminSessionTtlMs: posInt(pick('NAS_ADMIN_SESSION_TTL_MS', 'adminSessionTtlMs', 12 * 3600_000), 12 * 3600_000),
+  /**
+   * 播放签名直链的有效期。默认 5 分钟。
+   *
+   * 只要够「点开播放 → 浏览器把缓冲拉起来」，不需要更长：视频的后续请求
+   * 是 Range 续传，播放器会在 403 时重签一次。设长只会让「URL 被粘到别处」
+   * 这件事的暴露窗口变大。测试要验过期判定时把它调到几百毫秒（见 test/media.mjs）。
+   */
+  mediaLinkTtlMs: posInt(pick('NAS_MEDIA_LINK_TTL_MS', 'mediaLinkTtlMs', 300_000), 300_000),
   /** 照片引擎（PiGallery2）。null = 未接入，照片层整体不存在 */
   engine: resolveEngine(),
   tls: resolveTls(),

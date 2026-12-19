@@ -544,7 +544,7 @@ async function uploadSelected(): Promise<void> {
       </view>
     </view>
 
-    <TabBar current="files" />
+    <TabBar current="none" />
   </view>
 </template>
 

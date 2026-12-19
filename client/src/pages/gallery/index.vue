@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue';
-import { onShow } from '@dcloudio/uni-app';
+import { computed, ref, watch } from 'vue';
+import { onHide, onReachBottom, onShow } from '@dcloudio/uni-app';
+import LocalThumbBlock from '../../components/LocalThumbBlock.vue';
+import { windowAround } from '../../shared/photoSets';
 import AppHeader from '../../components/AppHeader.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import { useGalleryStore } from '../../stores/gallery';
@@ -28,33 +30,36 @@ const totalCount = computed(() => gallery.totalCount);
 /** 拍平后的条目列表，预览翻页、后台加载都按它走 */
 const flatEntries = computed(() => sections.value.flatMap((s) => s.entries));
 
-// —— 缩略图后台加载（新照片在前）——
-// 并发 4，边走边取；loadThumb 内部有 inflight 去重与 LRU 缓存，
-// 所以「并发超了」「已经取过」都不会重复取。页面卸载时停止。
+// —— 缩略图按需加载 ——
+// 不做「扫描完就把整本相册解码一遍」的预热：那会把 CPU 全烧在用户看不到的照片上，
+// 首屏反而更慢。这里只喂「已经铺出来的格子」，滚到底再追加一批。
+const CELL_STEP = 36;
+const shown = ref(CELL_STEP);
+const active = ref(false);
 
-let loaderStopped = false;
-
-async function startThumbLoader(): Promise<void> {
-  const list = gallery.entries.slice();
-  let idx = 0;
-  const worker = async (): Promise<void> => {
-    while (idx < list.length && !loaderStopped) {
-      const e = list[idx++];
-      if (!gallery.thumbUrl(e)) await gallery.loadThumb(e);
-    }
-  };
-  await Promise.all(Array.from({ length: 4 }, worker));
-}
-
-onShow(() => {
-  if (!gallery.entries.length) return;
-  loaderStopped = false;
-  void startThumbLoader();
+/** 只铺前 `shown` 个格子（按月份顺序切），滚到底再放下一批 */
+const visibleSections = computed(() => {
+  const out: { key: string; title: string; blocks: MediaEntry[][] }[] = [];
+  let left = shown.value;
+  for (const s of sections.value) {
+    if (left <= 0) break;
+    const slice = s.entries.slice(0, left);
+    const blocks: MediaEntry[][] = [];
+    for (let i = 0; i < slice.length; i += CELL_STEP) blocks.push(slice.slice(i, i + CELL_STEP));
+    if (blocks.length) out.push({ key: s.key, title: s.title, blocks });
+    left -= slice.length;
+  }
+  return out;
 });
 
-onUnmounted(() => {
-  loaderStopped = true;
+onReachBottom(() => {
+  if (shown.value >= gallery.totalCount) return;
+  shown.value += CELL_STEP;
 });
+
+onShow(() => { active.value = true; });
+onHide(() => { active.value = false; });
+watch(sections, () => { shown.value = CELL_STEP; closePreview(); });
 
 function entryAt(i: number): MediaEntry | undefined {
   return flatEntries.value[i];
@@ -76,11 +81,14 @@ const previewOpen = ref(false);
 const previewIndex = ref(0);
 const previewHiUrl = ref('');
 
+const previewAnchor = ref(0);
+const previewWindow = computed(() => windowAround(flatEntries.value, previewAnchor.value, 9));
 const currentEntry = computed(() => entryAt(previewIndex.value));
 
 function openPreview(i: number): void {
   haptic();
   previewIndex.value = i;
+  previewAnchor.value = i;
   previewOpen.value = true;
   loadFullRes();
 }
@@ -92,11 +100,15 @@ async function loadFullRes(): Promise<void> {
   previewHiUrl.value = gallery.thumbUrl(e);
   if (!gallery.canThumb) return;
   const url = await gallery.loadThumb(e, 1080);
-  if (url && currentEntry.value === e) previewHiUrl.value = url;
+  if (previewOpen.value && url && currentEntry.value === e) previewHiUrl.value = url;
 }
 
 function onSwipe(e: { detail: { current: number } }): void {
-  previewIndex.value = e.detail.current;
+  const index = previewWindow.value.start + e.detail.current;
+  if (!previewOpen.value || index === previewIndex.value || !entryAt(index)) return;
+  previewIndex.value = index;
+  // 窗口只在接近边缘时平移，正常翻页沿用同一个 swiper。
+  if (e.detail.current <= 1 || e.detail.current >= 7) previewAnchor.value = index;
   // 立即清掉上一张的高清图，避免翻页瞬间仍显示旧图的 URL（会错位一张）
   previewHiUrl.value = '';
   void loadFullRes();
@@ -104,6 +116,7 @@ function onSwipe(e: { detail: { current: number } }): void {
 
 function closePreview(): void {
   previewOpen.value = false;
+  previewHiUrl.value = '';
 }
 
 /** 预览里显示的那张图：有高清用高清，没有退回网格缩略图 */
@@ -129,6 +142,14 @@ const previewMeta = computed(() => {
 
 /** 空时间轴时的出路。**按模式分流** —— 家人不能进相册页（那页是配置） */
 function openBackup(): void {
+  // 家人没有相册页可去：挑照片是在「内容」页完成的。如果这一页就是内容页
+  // navigateTo 过来的，直接返回上层；用 reLaunch 会重建内容页，观感上等于
+  // 「点了没反应」，也丢掉了内容页已经扫到的相册清单。
+  const stack = getCurrentPages();
+  if (!session.isAdmin && stack.length > 1) {
+    uni.navigateBack();
+    return;
+  }
   uni.reLaunch({ url: backupEntryPath(session.isAdmin) });
 }
 </script>
@@ -144,18 +165,20 @@ function openBackup(): void {
 
       <template v-if="totalCount">
         <!-- 月级网格 -->
-        <view v-for="sec in sections" :key="sec.key" class="month">
+        <view v-for="(sec, sectionIndex) in visibleSections" :key="sec.key" class="month">
           <view class="mh">{{ sec.title }}</view>
+          <LocalThumbBlock v-for="(block, j) in sec.blocks" :key="j" v-slot="{ visible }"
+            :entries="block" :active="active" :first="!sectionIndex && !j" :size="512">
           <view class="grid">
             <view
-              v-for="(e, i) in sec.entries"
+              v-for="(e, i) in block"
               :key="e.id"
               class="cell"
               :aria-label="`${e.name}，${formatDateTime(e.takenAt || e.mtime || 0)}`"
-              @tap="openPreview(flatIndexOf(sec.key, i))"
+              @tap="openPreview(flatIndexOf(sec.key, j * CELL_STEP + i))"
             >
               <image
-                v-if="gallery.thumbUrl(e)"
+                v-if="visible && gallery.thumbUrl(e)"
                 class="img"
                 :src="gallery.thumbUrl(e)"
                 mode="aspectFill"
@@ -169,6 +192,7 @@ function openBackup(): void {
               <view v-if="e.hasLivePhotoCompanion" class="lbadge">实况</view>
             </view>
           </view>
+          </LocalThumbBlock>
         </view>
 
         <view class="note">
@@ -181,7 +205,7 @@ function openBackup(): void {
           icon="▣"
           title="还没有照片"
           desc="先挑好要备份的照片，扫完就能在这里按拍摄时间浏览。"
-          action-text="去扫描相册"
+          action-text="回去挑照片"
           @action="openBackup"
         />
       </view>
@@ -191,15 +215,16 @@ function openBackup(): void {
     <view v-if="previewOpen" class="pv">
       <swiper
         class="pvswiper"
-        :current="previewIndex"
+        :current="previewIndex - previewWindow.start"
+        :key="previewWindow.start"
         @change="onSwipe"
       >
-        <swiper-item v-for="(e, i) in flatEntries" :key="e.id">
+        <swiper-item v-for="{ item: e, index: i } in previewWindow.cells" :key="e.id">
           <view class="pvslide">
             <image
-              v-if="i === previewIndex ? previewSrc : gallery.thumbUrl(e)"
+              v-if="i === previewIndex ? previewSrc : (Math.abs(i - previewIndex) === 1 && gallery.thumbUrl(e))"
               class="pvimg"
-              :src="i === previewIndex ? previewSrc : gallery.thumbUrl(e)"
+              :src="i === previewIndex ? previewSrc : (Math.abs(i - previewIndex) === 1 && gallery.thumbUrl(e))"
               mode="aspectFit"
             />
             <view v-else class="pvph"><text class="phico">▣</text></view>

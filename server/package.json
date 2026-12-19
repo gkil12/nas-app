@@ -3,11 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "NAS 同步服务端 · 零第三方依赖，Node 内置 http + node:sqlite",
+  "description": "NAS 同步服务端 · Node 内置 http + node:sqlite，必装依赖为零（sharp 可选：装了才有缩略图）",
   "engines": { "node": ">=22.5.0" },
+  "optionalDependencies": {
+    "sharp": "^0.32.6"
+  },
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node test/config.mjs && node test/ratelimit.mjs && node test/paths.mjs && node test/engine.mjs && node test/e2e.mjs"
+    "test:file-actions": "node test/file-actions.mjs",
+    "test:stream": "node test/stream.mjs",
+    "test:access": "node test/access.mjs",
+    "test:relay": "node test/relay.mjs",
+    "test:p2p": "node test/p2p.mjs",
+    "test": "node test/config.mjs && node test/access.mjs && node test/relay.mjs && node test/p2p.mjs && node test/ratelimit.mjs && node test/paths.mjs && node test/engine.mjs && node test/photos-native.mjs && node test/media.mjs && node test/stream.mjs && node test/e2e.mjs"
   }
 }

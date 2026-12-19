@@ -1,5 +1,16 @@
 # 依赖
 node_modules/
+guest-inbox/node_modules/
+
+# 本机部署环境与统一 Compose 运行数据
+.env
+.env.*
+!.env.example
+data/
+nas-sync-state/
+guest-inbox/data/
+guest-inbox/.env
+guest-inbox/.env.*
 
 # 构建产物
 dist/
@@ -34,3 +45,14 @@ client/dist/
 **/node_modules/
 **/__pycache__/
 *.pyc
+
+# 本地真机/浏览器探针与含令牌的 profile（不是产物）
+docs/ui-design/_shots/_*
+
+# 本地验收脚本的临时输出与截图
+.verify*/
+.tmp-*
+*.png
+!client/src/static/**/*.png
+!.workbuddy/artifacts/NAS-*.apk
+.workbuddy/artifacts/apk-unzip/

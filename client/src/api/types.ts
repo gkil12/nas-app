@@ -50,6 +50,8 @@ export interface ServerFeatures {
   /** /files 支持 offset/limit 分页并返回 total/hasMore。旧版本服务端同样可能缺 */
   filePaging?: boolean;
   fsBrowser: boolean;
+  /** 文件移动接口；旧服务端不返回时隐藏移动操作 */
+  fileMove?: boolean;
   /** /files?q= 与 /search */
   search?: boolean;
   /** /stats 含类型分布与设备排行 */
@@ -64,6 +66,38 @@ export interface ServerFeatures {
   tls?: boolean;
 }
 
+export type ServerAccessRouteKind = 'ipv6' | 'p2p' | 'tailscale' | 'cloudflare' | 'relay';
+
+/** 运维在服务端 NAS_ACCESS_ROUTES 里声明的接入端点（不是探测结果：可达性仍要客户端自己探） */
+export interface ServerAccessRoute {
+  id: string;
+  kind: ServerAccessRouteKind;
+  url: string;
+  label: string;
+}
+
+/** /api/v1/ping 的 access 块：服务端接入能力与接入端点目录。旧版服务端不回此字段 */
+export interface ServerAccessInfo {
+  version: number;
+  /** 本次请求实际到达的地址（已被反代 trusted headers 还原过 scheme） */
+  requestUrl: string | null;
+  clientIp: string | null;
+  clientFamily: 'IPv4' | 'IPv6' | null;
+  listen: { host: string; ipv6: boolean; dualStack: boolean };
+  trustedProxy: boolean;
+  routes: ServerAccessRoute[];
+  capabilities: {
+    ipv6: boolean;
+    trustedProxy: boolean;
+    cloudflareHeader: boolean;
+    routeKinds: ServerAccessRouteKind[];
+    /** 服务端配了内建 relay（access.routes 会带 builtin-relay 线路） */
+    builtinRelay?: boolean;
+    /** P2P 信令（UDP rendezvous）地址：udp://host:port */
+    p2pRendezvous?: string;
+  };
+}
+
 export interface PingResponse {
   ok: true;
   service: string;
@@ -74,6 +108,50 @@ export interface PingResponse {
   roots: string[];
   defaultTarget: string;
   features: ServerFeatures;
+  /** 接入方式协商（可选：旧服务端没有） */
+  access?: ServerAccessInfo;
+}
+
+export interface PhotoDirectoryResponse {
+  path: string;
+  /**
+   * 引擎侧路径。**自研照片层如实给 null**（它没有「引擎里那个目录」这回事），
+   * 只有接了 PiGallery2 才有值 —— 所以这里必须允许 null，否则读的人会以为
+   * 「拿不到就是 bug」，进而去拼一个 `/photos/<id>` 之类的假路径。
+   */
+  enginePath: string | null;
+  directories: Array<{ name: string; path: string }>;
+  media: Array<{
+    name: string;
+    type: 'photo' | 'video' | string;
+    size: number | null;
+    takenAt: number | null;
+    width?: number | null;
+    height?: number | null;
+    keywords?: string[];
+  }>;
+  count: {
+    directories: number;
+    /**
+     * 这一层（`deep=1` 时是这棵子树）里的媒体总数。
+     *
+     * `truncated` 只会在 `deep=1` 且条目预算被用完时为 true —— 那时 `media`
+     * 和这个数都只是一部分，界面该说「200+」而不是当成准确值。
+     */
+    media: number;
+    truncated?: boolean;
+  };
+}
+
+export interface PhotoImage {
+  bytes: ArrayBuffer;
+  contentType: string;
+  dataUrl: string;
+}
+
+export interface PhotoStatusResponse {
+  configured: boolean;
+  mode?: 'member' | 'admin';
 }
 
 export interface VolumeSpace {
@@ -179,6 +257,13 @@ export interface FsStatResponse {
 export interface FsMkdirResponse {
   ok: true;
   path: string;
+}
+
+export interface FsMoveResponse {
+  ok: true;
+  from: string;
+  path: string;
+  size: number;
 }
 
 // —— 上传 ——
@@ -727,4 +812,26 @@ export interface ApiErrorBody {
   error?: string;
   code?: string;
   message?: string;
+}
+
+// —— 媒体播放直链 ——
+
+/**
+ * 一条短时签名直链（`GET /api/v1/media/ticket`）。
+ *
+ * 为什么不是「带令牌的 URL」而是一个 ticket 接口：`<video>` / `<audio>`
+ * 的 src 写不了 Authorization 头，凭据只能签进查询串。有效期由服务端定
+ * （默认 5 分钟），过期后客户端重签一次即可 —— 所以 `expiresAt` 要给到客户端，
+ * 别让它拿 403 去猜。
+ */
+export interface MediaTicket {
+  ok: boolean;
+  /** 规范化后的虚拟路径（可能与请求时传的不同：去掉了尾斜杠） */
+  path: string;
+  /** 相对地址，客户端要拼上自己的 baseUrl */
+  url: string;
+  expiresAt: number;
+  ttlMs: number;
+  size: number;
+  contentType: string;
 }

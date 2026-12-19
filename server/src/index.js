@@ -4,11 +4,14 @@ import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { config, hardenDb } from './config.js';
 import { createRouter, json, HttpError } from './http.js';
-import { requireAuth, clientIp, tokenPrefix, enforceScope } from './auth.js';
+import { requireAuth, requireRoot, clientIp, tokenPrefix, enforceScope } from './auth.js';
 import { checkRoots, renderReport } from './selfcheck.js';
 import { probeEngine } from './engine.js';
 import { uploads, trash, tokens, raw, now } from './db.js';
 import { VERSION } from './routes/system.js';
+import { createGuestInbox } from './guest-inbox.js';
+import { verifyLink } from './media-link.js';
+import { listenInfo, startRelayAgent, relayPublicUrl, createRendezvousServer } from './link-layer.js';
 
 import * as systemRoutes from './routes/system.js';
 import * as fsRoutes from './routes/fs.js';
@@ -17,8 +20,10 @@ import * as fileRoutes from './routes/files.js';
 import * as tokenRoutes from './routes/tokens.js';
 import * as familyRoutes from './routes/family.js';
 import * as photoRoutes from './routes/photos.js';
+import * as mediaRoutes from './routes/media.js';
 
 const router = createRouter();
+let guestInbox = null;
 systemRoutes.register(router);
 fsRoutes.register(router);
 uploadRoutes.register(router);
@@ -26,12 +31,14 @@ fileRoutes.register(router);
 tokenRoutes.register(router);
 familyRoutes.register(router);
 photoRoutes.register(router);
+mediaRoutes.register(router);
 
 /**
  * 免鉴权的接口。
  *
- * 只有三个，且都必须自己把风险兜住：
+ * 只有四个，且都必须自己把风险兜住：
  *   - `GET /ping`：连通性探测，不返回任何用户数据；
+ *   - `GET /api/v1/health`：运维探活，只回服务名/版本/uptime，不读任何业务数据；
  *   - `POST /admin/login`：只用密码换会话，所以它内部必须自带失败限速
  *     （6 位数字 PIN 只有一百万种，不限速几秒就能穷举完）。
  *   - `POST /family/invite/redeem`：家人的手机上还没配地址、也没有令牌，
@@ -40,9 +47,16 @@ photoRoutes.register(router);
  *
  * 新增免鉴权接口时，请把「它自己怎么兜住风险」写在这里 ——
  * 这个集合是审计时唯一能一眼看全「公网可打哪些口」的地方。
+ *
+ * **不在这张表里、但同样不要 Authorization 的还有一条**：
+ * `GET /api/v1/media/open?t=…&s=…`（媒体播放直链）。它不写进 PUBLIC，
+ * 因为它的凭据来自查询串，而不是「无需凭据」——判定在 `media-link.js`：
+ * 签名绑定签发者身份、5 分钟过期、open 时重新查成员目录、一条链接只对一条路径有效。
+ * 审计清点「公网能打哪些口」时，这一条必须一起算进去。
  */
 const PUBLIC = new Set([
   'GET /api/v1/ping',
+  'GET /api/v1/health',
   'POST /api/v1/admin/login',
   'POST /api/v1/family/invite/redeem',
 ]);
@@ -88,6 +102,30 @@ async function handle(req, res) {
       return res.end();
     }
 
+    const guestPrefix = '/api/v1/guest-inbox';
+    const guestApi = pathname === guestPrefix || pathname.startsWith(guestPrefix + '/');
+    const guestSharePage = pathname === '/admin' || pathname === '/admin/' || pathname.startsWith('/r/');
+    const guestAsset = pathname.startsWith('/guest-inbox-assets/');
+    if (guestApi || guestSharePage || guestAsset) {
+      if (!guestInbox) throw new HttpError(503, '访客收件服务尚未就绪', 'GUEST_INBOX_UNAVAILABLE');
+      if (guestApi) {
+        const internalPath = '/api' + pathname.slice(guestPrefix.length);
+        if (internalPath.startsWith('/api/admin/')) {
+          req.principal = requireAuth(req);
+          requireRoot({ principal: req.principal });
+        } else {
+          req.principal = { kind: 'guest-public', id: 'guest-public', name: '访客分享' };
+        }
+        req.url = internalPath + (url.search || '');
+      } else if (guestSharePage) {
+        req.url = pathname + (url.search || '');
+      } else {
+        req.url = pathname.slice('/guest-inbox-assets'.length) + (url.search || '');
+      }
+      await guestInbox.handle(req, res);
+      return;
+    }
+
     const hit = router.match(req.method, pathname);
     if (!hit) {
       const allowed = [...new Set(router.allowed(pathname))];
@@ -99,9 +137,21 @@ async function handle(req, res) {
 
     // 鉴权结果挂在 req 上，供路由区分「主令牌」与「设备令牌」。
     // 不在每个路由里各调一次：那既会重复查库，也容易在新增路由时漏调。
-    req.principal = PUBLIC.has(`${req.method} ${pathname}`)
-      ? { kind: 'public', id: 'public', name: '匿名' }
-      : requireAuth(req);
+    //
+    // **播放直链是唯一的例外**，且只在一条路径上生效：
+    // `<video>`/`<audio>` 的 src 写不了 Authorization 头，所以凭据签进查询串，
+    // 有效期 5 分钟、绑定签发者身份、open 时重新查成员目录（见 media-link.js）。
+    // 顺序不能反：先验签名，签不出来才走正常鉴权 —— 反过来会让「链接过期」
+    // 报成「缺少 Authorization」，用户永远查不到原因。
+    const signed =
+      (req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/v1/media/open'
+        ? verifyLink(url.searchParams.get('t'), url.searchParams.get('s')).principal
+        : null;
+
+    req.principal = signed
+      || (PUBLIC.has(`${req.method} ${pathname}`)
+        ? { kind: 'public', id: 'public', name: '匿名' }
+        : requireAuth(req));
     // 权限分级：read/upload/full。挂在路由分发之前，新增路由不会漏拦。
     enforceScope(req.principal, req.method, pathname);
 
@@ -126,6 +176,9 @@ export const server = config.tls
   ? https.createServer({ key: config.tls.key, cert: config.tls.cert, ca: config.tls.ca, ...config.tls.options }, handle)
   : http.createServer(handle);
 
+let relayAgent = null;
+let p2pRendezvous = null;
+
 /** 每小时清一次：过期回收站 + 僵尸上传任务（占着分片空间不干活）+ 过期的管理员会话 */
 export async function housekeeping() {
   let purged = 0;
@@ -148,6 +201,10 @@ export async function housekeeping() {
 }
 
 export async function start() {
+  guestInbox = await createGuestInbox({ logger: (level, message, meta) => {
+    const target = level === 'error' ? console.error : console.log;
+    target(JSON.stringify({ level, message, ...meta }));
+  } });
   // SQLite 是懒创建的，配置加载时 meta.db 还不存在，所以在这里补一次权限收紧。
   // 库里是全部归档路径、哈希与设备元数据；WAL 模式的 -wal 里还有最近的明文写入。
   hardenDb(config.dbFile);
@@ -180,11 +237,32 @@ export async function start() {
   }, 3600_000);
   timer.unref();
 
+  // 内建服务器中转：NAS 主动连 relay（outbound WebSocket），手机从 ping 的 access.routes
+  // 拿到 relayPublicUrl 后直接走它 → 本机 http 服务。没有公网 IP、没有端口映射也能用。
+  if (config.relay) {
+    const loop = config.host === '0.0.0.0' || config.host === '::' || config.host === '[::]' ? '127.0.0.1' : config.host;
+    const target = config.relay.targetUrl || `${config.tls ? 'https' : 'http'}://${loop.includes(':') ? `[${loop}]` : loop}:${config.port}`;
+    relayAgent = startRelayAgent({
+      relayUrl: config.relay.publicUrl,
+      room: config.relay.room,
+      token: config.relay.token,
+      targetUrl: target,
+    });
+    console.log(`  内建中转  ${relayPublicUrl(config.relay.publicUrl, config.relay.room)}`);
+  }
+  // 内建 P2P rendezvous（UDP）：只在配置了 NAS_P2P_PORT 时起；仅是打洞信令，数据不经过它
+  if (config.p2p.port) {
+    p2pRendezvous = await createRendezvousServer({ port: config.p2p.port, token: config.p2p.token });
+    console.log(`  P2P 信令  udp://0.0.0.0:${p2pRendezvous.port}`);
+  }
+
   server.listen(config.port, config.host, () => {
     const scheme = config.tls ? 'https' : 'http';
+    const li = listenInfo(config.host);
+    const shownHost = config.host.includes(':') && !config.host.startsWith('[') ? `[${config.host}]` : config.host;
     console.log('');
     console.log(`NAS 同步服务端 v${VERSION}`);
-    console.log(`  监听   ${scheme}://${config.host}:${config.port}`);
+    console.log(`  监听   ${scheme}://${shownHost}:${config.port}${li.dualStack ? '  （IPv4 + IPv6 双栈）' : li.ipv6 ? '  （IPv6）' : ''}`);
     console.log(`  数据   ${config.dataDir}`);
     console.log(`  分片   ${(config.chunkSize / 1048576).toFixed(0)} MB`);
     // 只打前缀。
@@ -200,6 +278,12 @@ export async function start() {
       console.log('  TLS    未启用 —— 若要从公网访问，请用 DSM 反向代理加 HTTPS，');
       console.log('         或设置 NAS_TLS_KEY / NAS_TLS_CERT 让本服务直接监听 HTTPS');
     }
+    if (config.trustProxy) {
+      console.log('  反代   已信任 X-Forwarded-For / CF-Connecting-IP / X-Real-IP');
+    }
+    if (config.accessRoutes.length) {
+      console.log(`  接入线路 ${config.accessRoutes.length} 条（${[...new Set(config.accessRoutes.map((r) => r.kind))].join(' / ')}）`);
+    }
     console.log('');
     console.log(`  App 端配置：地址填 ${scheme}://<NAS 的 IP>:${config.port}，`);
     console.log('             令牌在主机的容器里执行 node src/cli.js token 获取（刻意不打在日志里），');
@@ -209,7 +293,10 @@ export async function start() {
 
   const shutdown = (sig) => {
     console.log(`\n收到 ${sig}，正在退出…`);
+    relayAgent?.close();
+    void p2pRendezvous?.close();
     server.close(() => {
+      void guestInbox?.close();
       try {
         raw.close();
       } catch {}

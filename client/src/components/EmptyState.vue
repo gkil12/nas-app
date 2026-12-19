@@ -17,6 +17,11 @@ withDefaults(
   }>(),
   { icon: '○', desc: '', actionText: '' },
 );
+// 保留调用页现有的标识，避免依赖手机是否安装了对应的符号字体。
+const iconNames: Record<string, string> = {
+  '☁': 'server', '⌕': 'search', '▱': 'files', '▤': 'document', '▣': 'media',
+  '⇅': 'index', '✓': 'check', '○': 'guest-inbox',
+};
 const emit = defineEmits<{ (e: 'action'): void }>();
 
 function act(): void {
@@ -27,7 +32,9 @@ function act(): void {
 
 <template>
   <view class="empty">
-    <view class="ico">{{ icon }}</view>
+    <view class="empty-art" :class="{ success: icon === '✓' }" aria-hidden="true">
+      <image class="action-symbol" :src="`/static/nav/${iconNames[icon] || 'guest-inbox'}.svg`" />
+    </view>
     <view class="big">{{ title }}</view>
     <view v-if="desc" class="desc">{{ desc }}</view>
     <view
@@ -41,14 +48,15 @@ function act(): void {
 </template>
 
 <style scoped>
-.ico {
-  font-size: 30px;
-  color: #c2cad6;
-  margin-bottom: 10px;
-}
+.empty-art { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 auto 16px; border-radius: 50%; background: var(--surface-warm); }
+.empty-art.success { background: var(--surface-cool); }
+.empty-art .action-symbol { width: 29px; height: 29px; }
+.empty .big { color: var(--text); font-size: 17px; font-weight: 650; line-height: 1.5; }
 .desc {
-  font-size: 12px;
-  line-height: 1.8;
+  max-width: 290px;
+  margin: auto;
+  font-size: 13px;
+  line-height: 1.7;
 }
 .act {
   margin: 18px auto 0;

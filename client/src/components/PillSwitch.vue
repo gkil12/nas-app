@@ -8,27 +8,13 @@
  */
 withDefaults(defineProps<{ modelValue: boolean; disabled?: boolean }>(), { disabled: false });
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>();
-
-function toggle(disabled: boolean, value: boolean): void {
-  if (disabled) return;
-  emit('update:modelValue', !value);
-}
 </script>
 
 <template>
-  <view
-    class="sw"
-    :class="{ off: !modelValue, disabled }"
-    role="switch"
-    :aria-checked="modelValue"
-    @tap="toggle(disabled, modelValue)"
-  >
-    <view class="knob" />
-  </view>
+  <wd-switch
+    :model-value="modelValue"
+    :disabled="disabled"
+    size="48rpx"
+    @update:model-value="emit('update:modelValue', Boolean($event))"
+  />
 </template>
-
-<style scoped>
-.disabled {
-  opacity: 0.45;
-}
-</style>

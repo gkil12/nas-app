@@ -203,14 +203,23 @@ export function enforceScope(principal, method, pathname) {
  * 自己掌控的反代时才该打开**。默认打开的话，任何直连客户端都能伪造
  * `X-Forwarded-For` → `clientIp` 拿到假地址 → 按 IP 的限速与审计立刻失效。
  * 这就是「信任了一个客户端能自己写的头」的典型代价。
+ *
+ * trustProxy 打开时按 Cloudflare → 通用反代 → nginx 的优先级读：
+ * CF-Connecting-IP 只有 Cloudflare 隧道会设（且会覆盖客户端自带的同名头）；
+ * X-Forwarded-For 取第一段（原始客户端）；X-Real-IP 是 nginx 常用写法。
+ * 一个都读不到就仍回 socket 的 remoteAddress，不会拼出空串。
  */
 export function clientIp(req, trustProxy = config.trustProxy) {
   if (trustProxy) {
+    const cf = req.headers['cf-connecting-ip'];
+    if (typeof cf === 'string' && cf.trim()) return cf.split(',')[0].trim();
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff) {
       const first = xff.split(',')[0].trim();
       if (first) return first;
     }
+    const real = req.headers['x-real-ip'];
+    if (typeof real === 'string' && real.trim()) return real.trim();
   }
   return req.socket?.remoteAddress ?? null;
 }

@@ -1,4 +1,5 @@
 import type { ByteRange } from '../core/source';
+import { createYielder } from '../shared/yield';
 
 /**
  * 原生反射直读本地文件 —— 「WebView 读不动」时的兜底路径。
@@ -293,6 +294,25 @@ function copyJavaBytesSlow(buf: unknown, length: number): Uint8Array {
   return out;
 }
 
+/** 相册备份允许异步过桥。批量转换失效时，避免对宿主代理连续做几万次同步访问。 */
+export async function javaBytesToUint8Async(a: PlusAndroidLike, buf: unknown, length: number): Promise<Uint8Array> {
+  if (length <= 0) return new Uint8Array(0);
+  const bulk = viaAndroidBase64(a, buf, length) ?? viaLatin1String(a, buf, length);
+  if (bulk) return bulk;
+  const view = buf as { [index: number]: number };
+  const out = new Uint8Array(length);
+  const yielder = createYielder(12);
+  for (let i = 0; i < length; i += 1) {
+    if (i % 128 === 0) await yielder.maybeYield();
+    const value = view[i];
+    if (!Number.isFinite(value)) throw new Error(`相册字节读取失败，位置 ${i}`);
+    out[i] = value & 0xff;
+  }
+  return out;
+}
+
+type ByteDecoder<T> = (a: PlusAndroidLike, buf: unknown, length: number) => T;
+
 // ———————————————————— 「Java 侧分配」的两条读法 ————————————————————
 
 /**
@@ -344,7 +364,38 @@ export function readChannelRange(
   offset: number,
   length: number,
 ): Uint8Array | null {
-  if (length <= 0) return new Uint8Array(0);
+  return decodeChannelRange(a, channel, offset, length, javaBytesToUint8);
+}
+
+// Android 8+ 可直接把 ByteBuffer 编成 ASCII。避免先将 byte[] 序列化到 JS，
+// 再把 13 万个数字传回 Java 做 Base64。旧系统或桥不支持时保留原有回读路径。
+const codecs = new WeakMap<PlusAndroidLike, { encoder: unknown; ascii: unknown } | null>();
+function channelBase64(a: PlusAndroidLike, buf: unknown, length: number): Uint8Array | null {
+  try {
+    if (!codecs.has(a)) {
+      const encoder = a.invoke('java.util.Base64', 'getEncoder');
+      const ascii = a.invoke('java.nio.charset.Charset', 'forName', 'US-ASCII');
+      codecs.set(a, encoder && ascii ? { encoder, ascii } : null);
+    }
+    const codec = codecs.get(a);
+    if (!codec) return null;
+    a.invoke(buf, 'flip');
+    const encoded = a.invoke(codec.encoder, 'encode', buf);
+    const chars = a.invoke(codec.ascii, 'decode', encoded);
+    const text = a.invoke(chars, 'toString');
+    if (typeof text === 'string' && text.length === 4 * Math.ceil(length / 3)) {
+      const bytes = base64ToBytes(text);
+      if (bytes.length === length) return bytes;
+    }
+  } catch { /* 旧系统、桥未实现此重载等，都回退到 byte[]。 */ }
+  codecs.set(a, null);
+  return null;
+}
+
+export function decodeChannelRange<T>(
+  a: PlusAndroidLike, channel: unknown, offset: number, length: number, decode: ByteDecoder<T>,
+): T | null {
+  if (length <= 0) return decode(a, null, 0);
   try {
     if (offset > 0) a.invoke(channel, 'position', offset);
 
@@ -359,7 +410,11 @@ export function readChannelRange(
     }
     if (read !== length) return null;
 
-    return javaBytesToUint8(a, a.invoke(buf, 'array'), length);
+    if (decode === javaBytesToUint8Async && length >= 4096) {
+      const bytes = channelBase64(a, buf, length);
+      if (bytes) return Promise.resolve(bytes) as T;
+    }
+    return decode(a, a.invoke(buf, 'array'), length);
   } catch {
     return null;
   }
@@ -406,7 +461,13 @@ export function readStreamRange(
   offset: number,
   length: number,
 ): Uint8Array | null {
-  if (length <= 0) return new Uint8Array(0);
+  return decodeStreamRange(a, stream, offset, length, javaBytesToUint8);
+}
+
+export function decodeStreamRange<T>(
+  a: PlusAndroidLike, stream: unknown, offset: number, length: number, decode: ByteDecoder<T>,
+): T | null {
+  if (length <= 0) return decode(a, null, 0);
   try {
     if (offset > 0) {
       let left = offset;
@@ -427,7 +488,7 @@ export function readStreamRange(
     }
     if (read !== length) return null;
 
-    return javaBytesToUint8(a, buf, length);
+    return decode(a, buf, length);
   } catch {
     return null;
   }

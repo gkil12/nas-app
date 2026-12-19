@@ -1,13 +1,13 @@
 # 群晖部署 · NAS 同步服务端
 
-这份是**针对你这台 NAS 的实际环境**写的，不是通用模板。`docker-compose.yml` 里的路径已经按
-`/volume1/docker/nas_app` + `/volume2/chunchu` 填好，正常情况下你只需要改一行（属主 uid）。
+这份文档说明如何把服务部署到群晖 NAS。示例路径以 `/volume1/docker/nas_app` 和 `/volume2/nas-data` 为例；
+请按你的 DSM 共享文件夹实际位置修改 `.env` 中的挂载路径、属主 UID/GID 和端口。
 
-| 项 | 值 |
+| 项 | 示例值 |
 | --- | --- |
-| NAS | `192.168.88.189`（DSM 面板端口 5000） |
+| NAS 地址 | `NAS_IP`（DSM 面板端口通常为 5000/5001） |
 | 部署目录 | `/volume1/docker/nas_app` |
-| 归档落点 | `chunchu` 共享文件夹，物理路径 `/volume2/chunchu` |
+| 归档落点 | `nas-data` 共享文件夹，物理路径 `/volume2/nas-data` |
 | 服务端端口 | `8686` |
 | 基础镜像 | `node:22-slim`（部署时本地构建，约 80 MB 要拉） |
 | 依赖 | **零第三方依赖**，没有 `npm install`，没有 `node_modules` |
@@ -25,20 +25,20 @@ SSH 进 NAS：
 ```bash
 id              # 看当前用户
 # 或
-id gk           # uid=1026(gk) gid=100(users) groups=100(users),...
+id <用户名>     # uid=1000(用户名) gid=100(users) groups=100(users),...
 ```
 
-拿到 `uid:gid`（上例即 `1026:100`），填到 `docker-compose.yml` 的 `user:` 那一行。
+拿到 `uid:gid`，填到 `docker-compose.yml` 的 `user:` 那一行。
 
 > **为什么必须做这一步。** 容器默认以 root 运行，写进共享文件夹的文件属主会变成 root：
 > DSM File Station 里属主显示异常，之后用普通账号在 DSM 里删除这些文件会删不掉。
-> compose 里我预填的是 `1026:100`（依据是之前 File Station 截图里 `chunchu` 的属主是 `gk`），
+> compose 里的 `user:` 仅为示例值，请依据你的 NAS 用户权限调整，
 > **但仍以 `id` 的真实输出为准** —— 用户名和 uid 不是一回事。
 
 ### ② 落点确实存在
 
 ```bash
-ls -ld /volume2/chunchu
+ls -ld /volume2/nas-data
 ```
 
 必须存在。**不存在时 Docker 不会报错**，它会默默在宿主上建一个空目录挂进容器：
@@ -64,8 +64,8 @@ DSM 自己用 5000 / 5001，不冲突。空输出就是没占用。
 用 SSH 的等价做法：
 
 ```bash
-scp nas_app.zip 你的用户名@192.168.88.189:/volume1/docker/
-ssh 你的用户名@192.168.88.189
+scp nas_app.zip 你的用户名@NAS_IP:/volume1/docker/
+ssh 你的用户名@NAS_IP
 cd /volume1/docker && unzip -o nas_app.zip
 ```
 
@@ -96,10 +96,10 @@ cd /volume1/docker && unzip -o nas_app.zip
 
 ```bash
 sudo mkdir -p /volume1/docker/nas_app/data
-sudo chown -R 1026:100 /volume1/docker/nas_app/data      # 换成第 ① 步查到的 uid:gid
+sudo chown -R <UID>:<GID> /volume1/docker/nas_app/data   # 换成第 ① 步查到的 uid:gid
 ```
 
-这里放元数据库、上传分片暂存、回收站，**不要**放在 `/volume2/chunchu` 里 ——
+这里放元数据库、上传分片暂存、回收站，**不要**放在 `/volume2/nas-data` 里 ——
 那是给你自己看的归档区，掺进运行数据会很难区分。
 
 > 跳过这一步的症状：容器起来几秒后退出，日志里是 SQLite 的 `SQLITE_CANTOPEN`。
@@ -111,19 +111,19 @@ sudo chown -R 1026:100 /volume1/docker/nas_app/data      # 换成第 ① 步查�
 `docker-compose.yml`：
 
 ```yaml
-    user: "1026:100"        # ← 换成第 ① 步查到的 uid:gid
+    user: "<UID>:<GID>"      # ← 换成第 ① 步查到的 uid:gid
 ```
 
 落点映射已经在文件里配好了，不用动：
 
 ```yaml
-      NAS_ROOTS: "/chunchu:/volume2/chunchu"
-      NAS_DEFAULT_TARGET: /chunchu/手机备份
+      NAS_ROOTS: "/nas-data:/volume2/nas-data"
+      NAS_DEFAULT_TARGET: /nas-data/手机备份
 ```
 
-含义：`/chunchu` 是 **App 里显示**的路径（刻意对齐 DSM File Station 里的共享文件夹名），
-`/volume2/chunchu` 是**容器内**的真实路径。两者分开是故意的 —— 群晖的共享文件夹名和
-它所在的卷对不上（`chunchu` 在 `volume2`），分开之后 App 里看到的和你在 DSM 里看到的完全一致，
+含义：`/nas-data` 是 **App 里显示**的路径（可按需命名），
+`/volume2/nas-data` 是**容器内**的真实路径。两者分开是故意的 —— 群晖共享文件夹名和
+它所在的卷可能不同，分开配置后 App 里看到的路径可以与 DSM 共享文件夹名一致，
 不用做心算。
 
 ---
@@ -169,18 +169,17 @@ curl -s http://127.0.0.1:8686/api/v1/ping
 
 ### ⚠️ 容器起来了，不等于落点配对了
 
-**这是最容易骗过人的一点。** 我实测过：把根映射指向一个**根本不存在**的路径时，
+**这是最容易骗过人的一点。** 如果把根映射指向一个**根本不存在**的路径，
 服务端**照常启动、照常监听、`ping` 照常返回 200** —— 它只在日志里打一行 `✗`。
 
 所以别用「容器在跑」当验收标准，**必须看第 2、3 条里那段自检的每行开头**：
 
-配对了的样子（下面这段是在开发机上跑的，路径换成 Windows 的，
-**段落结构和 NAS 上完全一致**，你在 NAS 上看到的会是 `/volume2/chunchu`）：
+配对了的样子（示例路径请按实际 NAS 配置替换）：
 
 ```
 根目录映射自检
-  ✓ /chunchu         → /volume2/chunchu · 剩余 1.82 TB
-  ✓ /photo           → /volume1/photo · 剩余 1.82 TB
+  ✓ /nas-data        → /volume2/nas-data · 剩余 <可用空间>
+  ✓ /photo           → /volume1/photo · 剩余 <可用空间>
 
 全部就绪。
 ```
@@ -226,7 +225,7 @@ curl -s http://127.0.0.1:8686/api/v1/ping
 
 1. 手机连**和 NAS 同一个 Wi-Fi**
 2. 打开 App → 连接向导
-3. 地址填 `http://192.168.88.189:8686`
+3. 地址填 `http://NAS_IP:8686`（将 `NAS_IP` 替换为 NAS 的局域网地址）
 4. 令牌粘第 6 步命令 4 打印出来的那串（**只有这一串是主令牌**，App 里之后可以自己签发设备令牌）
 
 内网用明文 HTTP 就够。要从外网访问再走 DSM 反向代理加 HTTPS（控制面板 → 登录门户 → 高级 →
@@ -241,7 +240,7 @@ curl -s http://127.0.0.1:8686/api/v1/ping
 | 容器反复重启 | `data` 目录属主不是 `user:` 那个人 | 第三节的 `chown` |
 | **容器在跑、`ping` 也通，但落点没生效** | 服务端**不阻断启动**，只在日志里打 `✗` | 看第六节自检段落的行首是 ✓ 还是 ✗ |
 | 日志第一条是 SQLite 的 ExperimentalWarning | 正常，Node 22 的实验特性提示 | 不用管 |
-| 日志报 `ROOT_NOT_MOUNTED` | 宿主路径不存在，或 volumes 少了那行 | 核对 `ls -ld /volume2/chunchu` |
+| 日志报 `ROOT_NOT_MOUNTED` | 宿主路径不存在，或 volumes 少了那行 | 核对 `ls -ld /volume2/nas-data` |
 | 日志说「配置路径是目录」 | `config.json` 被 Docker 建成了空目录 | `rmdir` 它，改用环境变量方式（当前就是） |
 | 传上去的文件在 DSM 里找不到 | 幽灵目录：宿主路径不存在被 Docker 悄悄建出来 | 跑 `cli.js check` 定位 |
 | `curl` 本机通、手机连不上 | 手机不在同一 Wi-Fi，或 DSM 防火墙挡了 8686 | 控制面板 → 安全性 → 防火墙，放行 8686 |
@@ -258,6 +257,8 @@ curl -s http://127.0.0.1:8686/api/v1/ping
 | 收紧 TLS（默认已是 1.2 起步） | `NAS_TLS_MIN: TLSv1.3`（仅在用内置 TLS 时有效） | 要 |
 | 只允许特定网页跨域访问 | `NAS_CORS_ORIGIN: "https://a.example,https://b.example"` | 要 |
 | 前面挂了反代，要让日志/限速看到真实 IP | `NAS_TRUST_PROXY: "true"` | 要 |
+| 开 IPv6 直连（双栈） | `NAS_HOST: "::"`，并在路由器/防火墙放行 8686 | 要 |
+| 让 `/api/v1/ping` 的 `access` 块带接入端点 | `NAS_ACCESS_ROUTES: "ipv6=http://[2408::1]:8686,cloudflare=https://nas.example.com,tailscale=http://100.78.12.3:8686"` | 要 |
 | 收紧认证失败限速（默认 20 次 / 5 分钟 → 封 60 秒） | `NAS_AUTH_FAIL_LIMIT` / `NAS_AUTH_FAIL_WINDOW` / `NAS_AUTH_LOCK` | 要 |
 | 启用照片引擎（相册 / 时间线 / 搜索） | 加 `ENGINE_URL` + `ENGINE_ADMIN_USER` + `ENGINE_ADMIN_PASSWORD` | 要（见第十一节） |
 | App 里能选到哪些子目录 | 不用改 —— 在 App 的目录选择器里逐层选就行 | 不用 |
@@ -285,6 +286,8 @@ curl -s http://127.0.0.1:8686/api/v1/ping
 
 ## 十一、照片引擎（可选，PiGallery2）
 
+新部署统一使用 [统一部署指南](DEPLOY-STACK.md)。PiGallery2 仍以独立只读照片引擎运行，但由同一个根目录 Compose 管理；不要再照旧示例创建第二套服务栈。
+
 **不装这一节里任何东西，App 的备份功能完全正常** —— 只是没有「相册 / 时间线 / 搜索」。
 装它是因为服务端零第三方依赖 = 没有图像解码能力，缩略图与索引需要有人来做。
 
@@ -292,27 +295,9 @@ curl -s http://127.0.0.1:8686/api/v1/ping
 而是走我们的服务端代理（`/api/v1/photos/*` 内部转发引擎 API）。引擎凭据一旦落到手机里，
 成员隔离的闸门就交出去了 —— 所以这条链路刻意绕了一道。
 
-### 11.1 引擎那一栈（与现有栈并列，互不影响）
+### 11.1 引擎目录与权限
 
-```yaml
-services:
-  pigallery2:
-    image: bpatrik/pigallery2:2.5.0          # 锁 tag，不要用 latest（它发版不规律）
-    container_name: pigallery2
-    restart: on-failure:5
-    ports:
-      - "9842:80"                             # 只给管理员排查用，不要往外网开
-    volumes:
-      - /volume1/docker/pigallery2/config:/app/data/config:rw
-      - /volume1/docker/pigallery2/db:/app/data/db:rw
-      - /volume1/docker/pigallery2/tmp:/app/data/tmp:rw
-      - /volume2/chunchu:/app/data/images:ro   # ★ 我们的唯一根，**只读**
-    user: "1026:100"
-    environment:
-      NODE_ENV: production
-```
-
-三个坑，群里踩过的：
+根目录 Compose 已提供固定 PiGallery2 版本、只读照片根和本机管理端口。按统一部署指南设置 `PIGALLERY2_DATA_PATH`、`PIGALLERY2_UID` 与 `PIGALLERY2_GID`。照片目录身份必须有读权限，否则索引可能为空而容器仍显示正常。
 
 - **只读挂载是刻意的，不是权限没给够。** 引擎不改你的原文件；删除/改名/移动仍走我们的 App
   （进我们的回收站、可恢复）。这正好对上本项目既定的「NAS 是归档不是镜像」。
@@ -330,27 +315,15 @@ services:
 | 我们的**回收站**目录 | 删除走的是「移到回收站」，文件还在盘上 → 引擎把它当正常照片索引，**画廊里删不掉** |
 | **加密**目录 | `.nsn` 是密文，引擎会尝试解析、失败、白烧 CPU，还可能产生错误项 |
 
-### 11.3 让服务端接上引擎
+### 11.3 验证服务端已连接引擎
 
-在 `nas-sync` 那一栈的 `environment` 里加（见 `server/docker-compose.yml` 的注释）：
-
-```yaml
-environment:
-  ENGINE_URL: "http://172.17.0.1:9842"   # 同宿主机另一容器：走 Docker 网桥网关
-  ENGINE_ADMIN_USER: "admin"             # 引擎里的管理员账号
-  ENGINE_ADMIN_PASSWORD: "引擎里那个口令"
-```
-
-`172.17.0.1` 是默认网桥上宿主机的地址；两个栈若在同一自定义网络里，直接写容器名也行。
-**不要**填 `localhost` —— 容器里的 localhost 是它自己。
-
-重启后看启动日志里那一行：
+在仓库根目录 `.env` 设置 `ENGINE_ADMIN_USER` 和 `ENGINE_ADMIN_PASSWORD`。统一 Compose 会通过内部服务名连接 PiGallery2，不要填写宿主机桥接地址或 `localhost`。启动后检查日志：
 
 ```
-  ✓ 照片引擎  已接入（mode=member, http://172.17.0.1:9842/pgapi）
+  ✓ 照片引擎  已接入（mode=member, http://engine-host:9842/pgapi）
 ```
 
-行首不是 ✓ 就按提示查（`ENGINE_URL` 通不通 / 引擎容器在不在）。
+若不是 ✓，先确认 Compose 两个容器已启动，凭据正确，配置文件中的 `ENGINE_URL` 未覆盖 Compose 内部地址。
 
 ### 11.4 验收（缺一不可）
 
@@ -365,4 +338,3 @@ environment:
 > **注意**：引擎的 API 没有官方文档，我们的代理层按源码写了一份适配器，
 > 全部集中在 `server/src/engine.js` 顶部。真机第一次接上时若某个接口对不上，
 > **只需要改那一个文件的那一节**（App、隔离模型、上传链路都不用动）。
-

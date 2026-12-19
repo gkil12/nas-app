@@ -69,6 +69,11 @@ async function boot() {
       // 顺带把 NAS_ROOTS 这条部署通路也覆盖了（Docker 部署用的就是它）。
       NAS_CONFIG: path.join(DATA_DIR, 'no-such-config.json'),
       NAS_ROOTS: `/volume1:${path.join(DATA_DIR, 'storage')}`,
+      GUEST_INBOX_DATA_DIR: path.join(DATA_DIR, 'guest-inbox'),
+      GUEST_INBOX_UPLOAD_DIR: path.join(DATA_DIR, 'guest-inbox-files'),
+      GUEST_INBOX_ARCHIVE_DIR: path.join(DATA_DIR, 'guest-inbox-archive'),
+      // 接入端点目录走环境变量这条部署通路（/api/v1/ping 的 access.routes）。
+      NAS_ACCESS_ROUTES: 'tailscale=http://100.78.1.2:8686',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -261,12 +266,57 @@ async function run() {
   };
 
   try {
+    section('0 · 统一 NAS 服务内的访客收件');
+    {
+      const adminList = await api('/api/v1/guest-inbox/admin/collections');
+      const adminData = await jbody(adminList);
+      check('NAS 主令牌直接读取访客邀请', adminList.status === 200 && Array.isArray(adminData?.collections), `${adminList.status}`);
+
+      const deviceRecord = await api('/api/v1/tokens', { method: 'POST', body: JSON.stringify({ name: 'guest-inbox-test-device' }) }).then(jbody);
+      const deviceList = await fetch(`${BASE}/api/v1/guest-inbox/admin/collections`, { headers: { authorization: `Bearer ${deviceRecord.token}` } });
+      check('家庭设备令牌不能管理访客邀请', deviceList.status === 403, `${deviceList.status}`);
+      await api(`/api/v1/tokens/${deviceRecord.id}?purge=1`, { method: 'DELETE' });
+
+      const privateLogin = await api('/api/v1/guest-inbox/admin/login', { method: 'POST', body: JSON.stringify({ password: 'anything' }) });
+      check('统一服务不再提供独立拾光管理员登录', privateLogin.status === 404, `${privateLogin.status}`);
+
+      const created = await api('/api/v1/guest-inbox/admin/collections', {
+        method: 'POST',
+        body: JSON.stringify({ title: '统一后端验收', maxTotalBytes: 1024 * 1024, maxFileBytes: 512 * 1024, maxFiles: 4 }),
+      });
+      const createdData = await jbody(created);
+      check('NAS 主令牌创建访客邀请', created.status === 201 && Boolean(createdData?.collection?.slug), `${created.status} ${JSON.stringify(createdData)}`);
+
+      if (createdData?.collection?.slug) {
+        const publicResponse = await fetch(`${BASE}/api/v1/guest-inbox/public/collections/${encodeURIComponent(createdData.collection.slug)}`);
+        const visitorLogin = await fetch(`${BASE}/api/v1/guest-inbox/public/collections/${encodeURIComponent(createdData.collection.slug)}/session`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+        }).then(jbody);
+        const visitorSession = await fetch(`${BASE}/api/v1/guest-inbox/session`, { headers: { authorization: `Bearer ${visitorLogin.token}` } });
+        const publicPage = await fetch(`${BASE}/r/${encodeURIComponent(createdData.collection.slug)}`);
+        const asset = await fetch(`${BASE}/guest-inbox-assets/styles.css`);
+        const adminPage = await fetch(`${BASE}/admin`);
+        const adminScript = await fetch(`${BASE}/guest-inbox-assets/app.js`);
+        const adminSource = await adminScript.text();
+        check('访客公开接口不要求 NAS 令牌', publicResponse.status === 200, `${publicResponse.status}`);
+        check('访客专属会话在统一 API 下可正常续用', visitorLogin.token?.startsWith('g_') && visitorSession.status === 200, `${visitorSession.status}`);
+        check('分享页由 NAS 服务同源托管', publicPage.status === 200 && /\<div id="app"/.test(await publicPage.text()), `${publicPage.status}`);
+        check('分享页静态资源由 NAS 服务托管', asset.status === 200 && (asset.headers.get('content-type') || '').includes('text/css'), `${asset.status}`);
+        check('拾光网页管理入口仍由 NAS 同源托管', adminPage.status === 200 && (await adminPage.text()).includes('/guest-inbox-assets/app.js'), `${adminPage.status}`);
+        check('网页管理登录复用 NAS 管理员会话 API', adminSource.includes('/api/v1/admin/login') && adminSource.includes('/api/v1/admin/logout'), 'NAS login/logout routes');
+      }
+    }
+
     section('1 · 连通性与鉴权');
     {
       const ping = await fetch(`${BASE}/api/v1/ping`).then((r) => r.json());
       check('ping 免鉴权可访问', ping.ok === true, `version=${ping.version}`);
       check('ping 声明支持分片续传', ping.features?.resumableChunks === true);
       check('ping 不泄露数据', !JSON.stringify(ping).includes('token'));
+      check('ping 返回 access 接入协商块', ping.access?.version === 1 && ping.access?.listen?.ipv6 === false, `routeKinds=${ping.access?.capabilities?.routeKinds}`);
+      check('ping access 不冒充能力', ping.access?.capabilities?.ipv6 === false && ping.access?.capabilities?.trustedProxy === false);
+      check('ping access 携带 NAS_ACCESS_ROUTES', ping.access?.routes?.length === 1 && ping.access.routes[0].kind === 'tailscale', JSON.stringify(ping.access?.routes));
+      check('health 免鉴权探活', (await fetch(`${BASE}/api/v1/health`).then((r) => r.json())).ok === true);
 
       const noTok = await fetch(`${BASE}/api/v1/stats`);
       check('无令牌访问被拒 401', noTok.status === 401);

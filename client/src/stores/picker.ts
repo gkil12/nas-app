@@ -14,6 +14,7 @@ import type { TargetSpec } from '../shared/plan';
  */
 
 export interface PickerRequest {
+  uploadOnce?: boolean;
   /** 哪个落点源在请求（相册分组 id / 目录 id），回填时要用 */
   sourceId: string;
   /** 弹层里显示的名字 */
@@ -31,10 +32,14 @@ export const usePickerStore = defineStore('picker', () => {
   const request = ref<PickerRequest | null>(null);
   const result = ref<PickerResult | null>(null);
 
-  function open(req: PickerRequest): void {
+  function open(req: PickerRequest, onFailure?: () => void): void {
     request.value = req;
     result.value = null;
-    uni.navigateTo({ url: '/pages/target/index' });
+    uni.navigateTo({ url: '/pages/target/index', fail: () => {
+      clear();
+      onFailure?.();
+      uni.showToast({ title: '无法打开目录选择器，请重试', icon: 'none' });
+    } });
   }
 
   /** 由目录选择器页调用 */

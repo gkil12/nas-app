@@ -1,55 +1,58 @@
 """
-生成 Android 应用图标与启动图。
+生成应用图标、启动图与 H5 图标。
 
-为什么要自己生成而不是放两张图到仓库里：
-  图标有 5 个密度、启动图有 3 个密度，一共 8 个二进制文件。手工维护的话，
-  改一次形状要重新导出 8 次，而且很容易忘记同步某个密度 —— 这种「少改了一个」
-  的问题在真机上表现为「某个分辨率的手机图标是旧的」，非常难发现。
-  用脚本生成，改一次形状重跑一次即可，8 个文件永远同源。
+**素材只有一张**：`tools/app-icon/source.jpg`（手绘铃铛/项圈那张）。所有尺寸都从它出，
+换素材只需替换这一个文件再重跑本脚本 —— 20 个二进制（5 个 Android 图标 + 13 个 iOS 图标
++ 4 张启动图 + 3 张 H5 图标）永远不会出现「某个密度还是旧的」这种问题。
 
-设计与 App 的令牌同源（src/styles/tokens.css）：
-  --primary #0e9c8a / --primary-dark #0b7a6c / --primary-line #5fcdbb / --info #378add
-  背景渐变取 page 的那条 #e7f0f8 → #eaf1f8。
+三个刻意的决定：
+
+1. **主体缩到 92%**。原图上下几乎顶到边（内容 bbox 是 `(8, 0, 632, 640)`），
+   满幅铺会让人物头顶/铃铛贴住图标边缘，iOS 一裁圆角就切到。留 4% 边距后
+   圆角裁切只会裁到背景。
+2. **把近白（≥243）压成暖白 `#fdfcf8`**。原稿是白纸扫描，纯 #fff 放在暖纸色
+   的启动图上会有一道可见的接缝；压成暖白后接缝消失，而脸部的米色（最低通道
+   约 215）不受影响 —— 阈值卡在 243 就是为了不碰脸。
+3. **iOS 那套不带 alpha**。App Store 会直接拒收带透明通道的图标，Pillow 存
+   PNG 默认带 alpha，所以每一张都显式 `convert("RGB")`；Android 同理
+   （启动器自己会裁形状，我们不该预先倒角）。
 
 用法：
   python tools/gen-app-assets.py
 输出：
-  src/static/app-icons/icon-<density>.png
-  src/static/app-icons/splash-<density>.png
+  src/static/app-icons/icon-<density>.png        Android 图标（5 个密度）
+  src/static/app-icons/icon-ios-<px>.png         iOS 图标（按边长命名，去重）
+  src/static/app-icons/splash-<density>.png      Android 启动图（4 个密度）
+  src/static/app-icons/favicon-<px>.png          H5 标签页图标
+  src/static/app-icons/apple-touch-icon.png      iOS「添加到主屏」
 """
 
 from __future__ import annotations
 
-import math
 import os
-from PIL import Image, ImageDraw, ImageFilter
 
-# ── 令牌 ────────────────────────────────────────────────────────────────
-
-PRIMARY = (14, 156, 138)
-PRIMARY_DARK = (11, 122, 108)
-PRIMARY_LINE = (95, 205, 187)
-INFO = (55, 138, 221)
-
-PAGE_TOP = (231, 240, 248)
-PAGE_BOTTOM = (234, 241, 248)
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = os.path.join(HERE, "app-icon", "source.jpg")
 OUT_DIR = os.path.normpath(os.path.join(HERE, "..", "src", "static", "app-icons"))
 
-# Android 图标密度（DCloud 的 icons.android 键名 → 边长像素）
-# mdpi 在新设备上基本见不到，但官方仍然认这个键，顺手给上，成本只有几 KB。
-ICON_SIZES = [
-    ("mdpi", 48),
-    ("hdpi", 72),
-    ("xhdpi", 96),
-    ("xxhdpi", 144),
-    ("xxxhdpi", 192),
-]
+# ── 令牌（与 src/styles/tokens.css 的默认 nature 主题一致）────────────────
 
-# Android 启动图密度（DCloud 的 splashscreen.android 键名 → (宽, 高)）
-# 高度不是屏幕高度，而是「屏幕高度 − 状态栏」：启动图是在原生层铺满 WebView 区域的，
-# 按 1280/1920 这种整屏高度导出会被系统等比裁掉一条，凑数就对不上了。
+PAPER = (241, 244, 234)        # --bg  #f1f4ea
+PAPER_WARM = (253, 252, 248)   # 比 --tint 再暖一点，给原稿压底
+INK = (45, 68, 55)             # --ink #2d4437
+MUTED = (102, 117, 94)         # --muted #66755e
+LINE = (226, 232, 222)         # --line #e2e8de
+
+# Android 图标密度（DCloud 的 icons.android 键名 → 边长像素）
+ICON_SIZES = [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)]
+
+# iOS 需要的边长（按 DCloud 的 icons.ios 键名去重后得到）。1024 是 App Store 那张。
+IOS_SIZES = [20, 29, 40, 58, 60, 76, 80, 87, 120, 152, 167, 180, 1024]
+
+# Android 启动图密度。高度是「屏幕高度 − 状态栏」，不是整屏高度：
+# 按 1920 整屏导出会被系统等比裁掉一条，凑数就对不上了。
 SPLASH_SIZES = [
     ("hdpi", (480, 762)),
     ("xhdpi", (720, 1242)),
@@ -57,207 +60,151 @@ SPLASH_SIZES = [
     ("xxxhdpi", (1440, 2510)),
 ]
 
-SS = 8  # 超采样倍数：Pillow 没有抗锯齿的路径填充，放大画完再缩回去就是抗锯齿
+ART_INSET = 0.92   # 主体占画布的比例，留 4% 边距
+WHITE_FLOOR = 243  # ≥ 这个值视为「纸白」，压成 PAPER_WARM
 
 
-def lerp(a: float, b: float, t: float) -> float:
-    return a + (b - a) * t
-
-
-def mix(c1, c2, t: float):
-    return tuple(int(round(lerp(c1[i], c2[i], t))) for i in range(3))
-
-
-def diagonal_gradient(size: int, c_tl, c_br, c_extra=None) -> Image.Image:
-    """
-    对角渐变 + 两团柔光。
-
-    纯线性渐变在图标尺寸下会显得很平，加两团方向相反的柔光才有「磨玻璃」
-    那种有厚度的高光 —— 和页面背景用的是同一套手法。
-    """
-    n = size
-    g = Image.new("RGB", (n, n), c_tl)
-    px = g.load()
-    for y in range(n):
-        for x in range(n):
-            t = (x + y) / (2.0 * (n - 1))
-            px[x, y] = mix(c_tl, c_br, t)
-    if c_extra is not None:
-        # 右下角掺一点蓝，让渐变不是单一色相
-        tint = Image.new("RGB", (n, n), c_extra)
-        mask = Image.new("L", (n, n), 0)
-        ImageDraw.Draw(mask).ellipse(
-            [int(n * 0.45), int(n * 0.45), int(n * 1.35), int(n * 1.35)],
-            fill=70,
-        )
-        mask = mask.filter(ImageFilter.GaussianBlur(n * 0.18))
-        g = Image.composite(tint, g, mask)
-    # 左上柔光
-    hi = Image.new("L", (n, n), 0)
-    ImageDraw.Draw(hi).ellipse(
-        [int(-n * 0.30), int(-n * 0.42), int(n * 0.72), int(n * 0.60)],
-        fill=52,
-    )
-    hi = hi.filter(ImageFilter.GaussianBlur(n * 0.16))
-    g = Image.composite(Image.new("RGB", (n, n), (255, 255, 255)), g, hi)
-    return g
-
-
-def rounded_mask(size: int, radius_ratio: float = 0.225) -> Image.Image:
-    m = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(m).rounded_rectangle(
-        [0, 0, size - 1, size - 1], radius=int(size * radius_ratio), fill=255
-    )
-    return m
-
-
-WHITE = (255, 255, 255, 255)
-
-
-def _round_corners(mask: Image.Image, radius: float) -> Image.Image:
-    """
-    把一张硬边遮罩的所有拐角统一倒圆。
-
-    做法是「高斯模糊 + 阈值」：模糊会按距离把边缘摊成渐变，取 50% 那一条等值线
-    再切回硬边，得到的就是原来图形向内收、以 radius 为半径的圆角轮廓。
-    比手工给每个顶点算切点可靠得多 —— 图形的顶点数是会变的，圆角半径不该跟着变。
-    """
-    if radius <= 0:
-        return mask
-    blurred = mask.filter(ImageFilter.GaussianBlur(radius))
-    return blurred.point(lambda v: 255 if v >= 128 else 0)
-
-
-def draw_glyph(size: int) -> Image.Image:
-    """
-    图标主体：一个向上的箭头压在两段圆角底座上。
-
-    为什么是这个形状：48px 的 mdpi 图上一共只有拳头大，任何「云 + 箭头 + 盒子」
-    的组合都会糊成一团。上传箭头 + 底座两个元素就已经把「把东西放进存储」讲清楚了，
-    而且在最小尺寸下依然有清晰的正负形。
-
-    刻意**不用**上下双箭头（↑↓）表达「同步」：这个 App 做的是归档，不是双向镜像，
-    手机删掉东西不会联动删 NAS。用一个对称的同步符号会让人以为两边会互相同步。
-
-    关于箭头头部：试过「两条 45° 圆头线段拼 V」，失败了两次 —— 圆头线段的端帽
-    会在顶点叠出一个圆疙瘩，形状读起来是「云」；把杆画粗又会让 V 形缺口被填满，
-    退化成「小房子」。多边形三角头虽然只有尖角，但在 8 倍超采样下边缘依然干净，
-    而且正负形一眼就是箭头。
-    """
-    s = size
-    cx = s / 2.0
-
-    head_top = s * 0.150
-    head_bottom = s * 0.435
-    head_w = s * 0.520
-    shaft_w = s * 0.160
-    shaft_bottom = s * 0.620
-
-    base_h = s * 0.118
-    base_y = s * 0.700
-    base_layers = ((s * 0.640, base_y), (s * 0.440, base_y + base_h * 1.34))
-
-    mask = Image.new("L", (s, s), 0)
-    md = ImageDraw.Draw(mask)
-    md.polygon(
-        [(cx, head_top), (cx + head_w / 2, head_bottom), (cx - head_w / 2, head_bottom)],
-        fill=255,
-    )
-    md.rounded_rectangle(
-        [cx - shaft_w / 2, head_top + s * 0.09, cx + shaft_w / 2, shaft_bottom],
-        radius=shaft_w / 2,
-        fill=255,
-    )
-    for w, y in base_layers:
-        md.rounded_rectangle(
-            [cx - w / 2, y, cx + w / 2, y + base_h], radius=base_h / 2, fill=255
-        )
-    # 只要很轻的一层倒角：把三角头那三个尖角磨掉一两个像素就够了，
-    # 给大了会把整个箭头融化成一团。
-    mask = _round_corners(mask, s * 0.012)
-
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    img.paste(WHITE, (0, 0), mask)
+def warm_paper(img: Image.Image) -> Image.Image:
+    """把近白像素压成暖白，消掉原稿白纸与暖色画布之间的接缝。"""
+    px = img.load()
+    w, h = img.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y][:3]
+            if r >= WHITE_FLOOR and g >= WHITE_FLOOR and b >= WHITE_FLOOR:
+                px[x, y] = PAPER_WARM
     return img
 
 
-def make_icon(size: int) -> Image.Image:
-    big = size * SS
-    bg = diagonal_gradient(big, PRIMARY_LINE, PRIMARY_DARK, INFO).convert("RGBA")
-    glyph = draw_glyph(big)
-    # 给主体一层很轻的投影，让它在渐变上「浮」起来
-    shadow = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    shadow.paste((0, 0, 0, 60), (0, 0), glyph.split()[3])
-    shadow = shadow.filter(ImageFilter.GaussianBlur(big * 0.018))
-    shadow.paste((0, 0, 0, 0), (0, 0), glyph.split()[3])
+def master(size: int = 1024) -> Image.Image:
+    """
+    1024 的母版：暖纸底 + 92% 主体。
 
-    canvas = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    canvas.alpha_composite(bg)
-    canvas.alpha_composite(shadow)
-    canvas.alpha_composite(glyph)
-    canvas.putalpha(rounded_mask(big))
-    return canvas.resize((size, size), Image.LANCZOS)
+    母版只做一次，后面所有尺寸都从它缩 —— 逐尺寸从原图缩会让 48px 那张
+    和 192px 那张的人物位置差一两个像素，出现在同一台手机的启动器里很难看。
+    """
+    art = warm_paper(Image.open(SOURCE).convert("RGB"))
+    canvas = Image.new("RGB", (size, size), PAPER_WARM)
+    inset = int(size * ART_INSET)
+    art = art.resize((inset, inset), Image.LANCZOS)
+    off = (size - inset) // 2
+    canvas.paste(art, (off, off))
+    return canvas
+
+
+def rounded(img: Image.Image, radius_ratio: float) -> Image.Image:
+    m = Image.new("L", img.size, 0)
+    ImageDraw.Draw(m).rounded_rectangle(
+        [0, 0, img.size[0] - 1, img.size[1] - 1],
+        radius=int(img.size[0] * radius_ratio),
+        fill=255,
+    )
+    out = img.convert("RGBA")
+    out.putalpha(m)
+    return out
+
+
+def pick_font(size: int, *, serif: bool) -> ImageFont.FreeTypeFont | None:
+    candidates = (
+        ("NotoSerifSC-VF.ttf", "SourceHanSerifSC-Regular.otf", "simsun.ttc")
+        if serif
+        else ("msyh.ttc", "simhei.ttf", "arial.ttf")
+    )
+    for name in candidates:
+        path = os.path.join(r"C:\Windows\Fonts", name)
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+    return None
+
+
+def centered_text(d: ImageDraw.ImageDraw, canvas_w: int, y: int, text: str, font, fill, *,
+                  tracking: int = 0) -> None:
+    """带字距的居中文字。PIL 没有 letter-spacing，只能逐字摆。"""
+    if not font:
+        return
+    widths = [d.textbbox((0, 0), ch, font=font)[2] for ch in text]
+    total = sum(widths) + tracking * (len(text) - 1)
+    x = (canvas_w - total) / 2
+    for ch, w in zip(text, widths):
+        d.text((x, y), ch, font=font, fill=fill)
+        x += w + tracking
 
 
 def make_splash(w: int, h: int) -> Image.Image:
     """
-    启动图。底色跟 page 的背景渐变一致 —— 冷启动时从启动图切到首屏不该有跳色，
-    那一下闪烁是「App 很糙」最直接的来源。
-    """
-    n = 1024
-    img = Image.new("RGB", (w, h))
-    px = img.load()
-    for y in range(h):
-        t = y / max(1, h - 1)
-        row = mix(PAGE_TOP, PAGE_BOTTOM, t)
-        for x in range(w):
-            px[x, y] = row
+    启动图：暖纸底 + 圆角图标 + 衬线标题 + 一行说明。
 
-    logo = make_icon(n)
-    # 居中偏上：留出下方给「正在连接」这类文案的位置
-    lw = int(w * 0.30)
-    logo = logo.resize((lw, lw), Image.LANCZOS)
-    x = (w - lw) // 2
-    y = int(h * 0.40)
+    底色刻意用 `--bg` 而不是旧版那条蓝色渐变：旧图是 App 早期（蓝色玻璃）留下的，
+    现在的壳是暖纸色，冷启动时从蓝渐变跳到纸色那一下非常刺眼。
+    """
+    img = Image.new("RGB", (w, h), PAPER)
+    d = ImageDraw.Draw(img)
+
+    # 极淡的点阵：让纯色底有纸的质感，又不至于在 PNG 里压出大体积
+    step = max(12, w // 34)
+    for y in range(step, h, step):
+        for x in range(step, w, step):
+            d.point((x, y), fill=(228, 232, 219))
+
+    side = int(w * 0.34)
+    logo = rounded(master(side), 0.225)
+
+    # 投影：贴一层模糊的暗影，图标才不像「贴纸」
+    pad = step * 4
+    shadow = Image.new("RGBA", (side + pad, side + pad), (0, 0, 0, 0))
+    shadow.paste((45, 68, 55, 46), (pad // 2, pad // 2), logo.split()[3])
+    shadow = shadow.filter(ImageFilter.GaussianBlur(side * 0.045))
+
+    x = (w - side) // 2
+    y = int(h * 0.34)
+    img.paste(shadow, (x - pad // 2, y - pad // 2 + side // 40), shadow)
     img.paste(logo, (x, y), logo)
 
-    d = ImageDraw.Draw(img)
-    font = None
-    for name in ("msyh.ttc", "msyhbd.ttc", "simhei.ttf", "arial.ttf"):
-        for base in (r"C:\Windows\Fonts",):
-            p = os.path.join(base, name)
-            if os.path.exists(p):
-                try:
-                    from PIL import ImageFont
+    title_y = y + side + int(h * 0.055)
+    centered_text(d, w, title_y, "NAS 同步", pick_font(int(w * 0.052), serif=True),
+                  INK, tracking=int(w * 0.012))
 
-                    font = ImageFont.truetype(p, int(w * 0.045))
-                except Exception:
-                    font = None
-                break
-        if font:
-            break
-    if font:
-        text = "NAS 同步"
-        box = d.textbbox((0, 0), text, font=font)
-        d.text(
-            ((w - (box[2] - box[0])) / 2, y + lw + h * 0.035),
-            text,
-            font=font,
-            fill=(18, 26, 35),
-        )
+    # 标题下面那条短横线：设计系统里所有「标题 + 内容」的分隔都用它
+    rule_y = title_y + int(w * 0.095)
+    half = int(w * 0.03)
+    d.line([(w // 2 - half, rule_y), (w // 2 + half, rule_y)], fill=LINE, width=max(1, w // 360))
+
+    centered_text(d, w, rule_y + int(h * 0.022), "正在准备你的资料",
+                  pick_font(int(w * 0.030), serif=False), MUTED, tracking=int(w * 0.004))
     return img
 
 
 def main() -> None:
     os.makedirs(OUT_DIR, exist_ok=True)
+    base = master()
+
     for density, size in ICON_SIZES:
         p = os.path.join(OUT_DIR, f"icon-{density}.png")
-        make_icon(size).save(p, optimize=True)
-        print("icon ", density, size, os.path.getsize(p), "bytes")
+        base.resize((size, size), Image.LANCZOS).convert("RGB").save(p, optimize=True)
+        print("android", density, size, os.path.getsize(p), "bytes")
+
+    for size in IOS_SIZES:
+        p = os.path.join(OUT_DIR, f"icon-ios-{size}.png")
+        base.resize((size, size), Image.LANCZOS).convert("RGB").save(p, optimize=True)
+        print("ios    ", size, os.path.getsize(p), "bytes")
+
     for density, (w, h) in SPLASH_SIZES:
         p = os.path.join(OUT_DIR, f"splash-{density}.png")
         make_splash(w, h).save(p, optimize=True)
-        print("splash", density, f"{w}x{h}", os.path.getsize(p), "bytes")
+        print("splash ", density, f"{w}x{h}", os.path.getsize(p), "bytes")
+
+    for size in (16, 32):
+        p = os.path.join(OUT_DIR, f"favicon-{size}.png")
+        base.resize((size, size), Image.LANCZOS).convert("RGB").save(p, optimize=True)
+        print("favicon", size, os.path.getsize(p), "bytes")
+
+    # iOS「添加到主屏」要 180 且不能倒角 —— 系统自己会裁
+    p = os.path.join(OUT_DIR, "apple-touch-icon.png")
+    base.resize((180, 180), Image.LANCZOS).convert("RGB").save(p, optimize=True)
+    print("apple  ", 180, os.path.getsize(p), "bytes")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,8 @@ export interface HttpRequest {
   /** 原始字节请求体。与 body 互斥 */
   binary?: BinaryBody;
   timeoutMs?: number;
+  /** 图片等媒体响应使用二进制，避免文本解码损坏内容 */
+  responseType?: 'text' | 'arraybuffer';
   /** 主动取消（用户按「取消」或切换网络时用） */
   signal?: AbortSignal;
 }
@@ -40,6 +42,7 @@ export interface HttpResponse {
   headers: Record<string, string>;
   /** 响应文本。uni.request 在 App 上已经把 body 解析好了，这里做适配 */
   text: string;
+  binary?: ArrayBuffer;
 }
 
 export interface HttpAdapter {
@@ -58,11 +61,35 @@ export function buildQuery(params: Record<string, string | number | undefined | 
   return parts.length ? `?${parts.join('&')}` : '';
 }
 
-/** 去掉末尾斜杠，避免拼出 `//api/v1/ping` */
+/**
+ * 用户没写协议时补哪个。
+ *
+ * 判断依据是「这条地址最可能长什么样」，不是「哪个更安全」：
+ * - 局域网 IP / localhost / .local：NAS 出厂就是明文 8686，补 http 才能连上；
+ * - 域名：公网那侧几乎都挂在 443/8443 的反向代理上，补 http 会被 301 到 https
+ *   （App 里 fetch 跟随重定向没问题，但证书与 HSTS 的语义会乱），补 https 才正常；
+ * - 显式写了非标端口（如 `nas.example.com:8686`）：多半是直连明文服务，补 http。
+ *
+ * 这条规则只影响「用户偷懒不写协议」的情况；写了 `https://` 就永远尊重用户。
+ */
+export function inferScheme(input: string): 'http' | 'https' {
+  const raw = String(input ?? '').trim();
+  if (!raw) return 'http';
+  const match = /^([^/:?#]+)(?::(\d+))?/.exec(raw);
+  const host = match?.[1] ?? '';
+  const port = match?.[2] ? Number(match[2]) : null;
+  if (!host) return 'http';
+  const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith('[') || /^localhost$/i.test(host);
+  if (isIp || /\.local$/i.test(host)) return 'http';
+  if (port === null || port === 443 || port === 8443) return 'https';
+  return 'http';
+}
+
+/** 去掉末尾斜杠，避免拼出 `//api/v1/ping`；没写协议时按 {@link inferScheme} 推断 */
 export function normalizeBaseUrl(input: string): string {
   let url = String(input ?? '').trim();
   if (!url) throw new Error('地址不能为空');
-  if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
+  if (!/^https?:\/\//i.test(url)) url = `${inferScheme(url)}://${url}`;
   return url.replace(/\/+$/, '');
 }
 
@@ -125,6 +152,9 @@ export function createFetchAdapter(fetchImpl: typeof fetch = globalThis.fetch): 
           outHeaders[k.toLowerCase()] = v;
         });
 
+        if (req.responseType === 'arraybuffer') {
+          return { status: res.status, headers: outHeaders, text: '', binary: await res.arrayBuffer() };
+        }
         return { status: res.status, headers: outHeaders, text: await res.text() };
       } finally {
         if (timer) clearTimeout(timer);

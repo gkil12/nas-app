@@ -353,11 +353,16 @@ function fromChooseFileResult(res: unknown, options: PickOptions): PickedFile[] 
     const path = f.path || paths[i];
     if (!path) return;
     const name = f.name || synthesizeName(path, i, ext);
-    const blob = f.blob;
+    // uni-h5 的 chooseFile/chooseImage 给出来的 tempFiles 本身就是浏览器 File
+    // （不保证有单独的 .blob 字段）。之前只认 f.blob，H5 上拿到的 File 被当成
+    // 路径句柄：既没有 plus.io 可读，也不能持久化；上传层会反复报 SOURCE_GONE。
+    const blob = f.blob
+      ?? (typeof Blob !== 'undefined' && f instanceof Blob ? (f as unknown as Blob) : undefined);
     // H5 的 File 对象无法序列化进 key，必须登记到注册表；拿得到 blob 就把它当句柄
-    const key = blob ? `${BLOB_KEY_PREFIX}${name}:${f.size ?? blob.size}:${i}:${Date.now()}` : path;
+    const size = f.size ?? blob?.size ?? 0;
+    const key = blob ? `${BLOB_KEY_PREFIX}${name}:${size}:${i}:${Date.now()}` : path;
     out.push({
-      file: { key, name, size: f.size ?? blob?.size ?? 0, mtime: f.lastModified ?? Date.now(), albumName: options.albumName },
+      file: { key, name, size, mtime: f.lastModified ?? Date.now(), albumName: options.albumName },
       handle: blob ? { kind: 'blob', blob } : { kind: 'path', path },
     });
   });
@@ -422,18 +427,30 @@ export function pickFiles(options: PickOptions = {}): Promise<PickedFile[]> {
           const fromMime = extFromMime(files[i]?.type ?? '');
           const ext = fromMime !== 'bin' ? fromMime : (options.fallbackExt ?? 'jpg');
           const name = usableNameFrom(path, i, ext);
+          // H5 的 chooseImage 返回的 tempFiles 本身就是 File（也有平台给 `blob` 字段）。
+          // 只保存 path（H5 上是 blob: URL）到句柄表，后续读字节时既没有 plus.io
+          // 也读不到 File，任务会一直以 SOURCE_GONE 重试。和 chooseFile 的结果一样，
+          // 拿得到 Blob 就把它登记成 blob 句柄并改用不可持久化的 blob: key。
+          // App 端 tempFiles 是纯路径对象、没有 Blob，走原来的 path 句柄。
+          const withBlob = files[i] as (ChooseFileLike & { blob?: Blob }) | undefined;
+          const hostBlob = withBlob?.blob
+            ?? (typeof Blob !== 'undefined' && withBlob instanceof Blob ? (withBlob as unknown as Blob) : undefined);
+          const size = files[i]?.size ?? hostBlob?.size ?? 0;
+          const key = hostBlob
+            ? `${BLOB_KEY_PREFIX}${name}:${size}:${i}:${Date.now()}`
+            : path;
           return {
             file: {
-              key: path,
+              key,
               name,
-              size: files[i]?.size ?? 0,
+              size,
               // 这个 mtime 是**副本的**，不是照片的。真正的拍摄时间要靠
               // 「回相册索引反查」补齐（见 native-media.ts#lookupLibraryAsset），
               // 拿不到时它就只是「今天」，不算说谎但也不准
               mtime: Date.now(),
               albumName: options.albumName,
             },
-            handle: { kind: 'path', path },
+            handle: hostBlob ? { kind: 'blob' as const, blob: hostBlob } : { kind: 'path' as const, path },
           };
         });
         if (!out.length) reject(new Error('没有选中任何照片'));

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
+import { useStartupLoad } from '../../platform/startup';
 import AppHeader from '../../components/AppHeader.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import Skeleton from '../../components/Skeleton.vue';
@@ -35,7 +36,8 @@ const connection = useConnectionStore();
 const stats = ref<StatsResponse | null>(null);
 const trend = ref<TrendPoint[]>([]);
 const trendDays = ref(30);
-const loading = ref(false);
+const startup = useStartupLoad();
+const { loading, waiting: startupWaiting, timedOut: startupTimedOut } = startup;
 const loadError = ref('');
 const busyDays = ref(false);
 /** 服务器信息折叠：默认收起 */
@@ -46,19 +48,19 @@ onShow(() => {
 });
 
 async function load(): Promise<void> {
-  const client = connection.client;
-  if (!client) return;
-  loading.value = true;
-  loadError.value = '';
-  try {
-    const [s, t] = await Promise.all([client.stats(), client.statsTrend(trendDays.value)]);
-    stats.value = s;
-    trend.value = t.points;
-  } catch (e) {
-    loadError.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loading.value = false;
-  }
+  await startup.run(async (isCurrent) => {
+    const client = connection.client;
+    if (!client) return;
+    loadError.value = '';
+    try {
+      const [s, t] = await Promise.all([client.stats(), client.statsTrend(trendDays.value)]);
+      if (!isCurrent()) return;
+      stats.value = s;
+      trend.value = t.points;
+    } catch (e) {
+      if (isCurrent()) loadError.value = e instanceof Error ? e.message : String(e);
+    }
+  });
 }
 
 async function pickDays(d: number): Promise<void> {
@@ -166,8 +168,11 @@ function openDevice(id: string | null | undefined): void {
         @action="load"
       />
 
+      <view v-if="startupWaiting" class="card startup-state">
+        <view class="note" style="margin: 0">{{ startupTimedOut ? '正在连接 NAS，请稍候…' : '正在读取…' }}</view>
+      </view>
       <EmptyState
-        v-if="!connection.client"
+        v-else-if="!connection.client"
         icon="☁"
         title="还没有连上 NAS"
         desc="统计数字都来自你的 NAS，连上之后才有内容可看。"

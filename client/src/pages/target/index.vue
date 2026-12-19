@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { onLoad } from '@dcloudio/uni-app';
+import { onLoad, onUnload } from '@dcloudio/uni-app';
+import { useSessionStore } from '../../stores/session';
+import { inUploadRoots } from '../../shared/uploadFolder';
 import AppHeader from '../../components/AppHeader.vue';
 import { useConnectionStore } from '../../stores/connection';
 import { usePickerStore } from '../../stores/picker';
@@ -38,6 +40,10 @@ import { formatBytes } from '../../shared/human';
  */
 const connection = useConnectionStore();
 const picker = usePickerStore();
+const session = useSessionStore();
+const manual = computed(() => picker.request?.uploadOnce === true);
+let closed = false;
+onUnload(() => { closed = true; });
 
 const currentPath = ref('');
 const listing = ref<FsListResponse | null>(null);
@@ -56,9 +62,21 @@ const mkBusy = ref(false);
 
 const RULES: LayoutRule[] = ['date', 'album', 'flat', 'custom'];
 
+/**
+ * 结论行用的话，和 chip 上的标签分开写。
+ * chip 要短（四个并排），结论要说清楚「最后长什么样」，所以不是一个词能顶的。
+ */
+const RULE_SUMMARY: Record<LayoutRule, string> = {
+  date: '按拍摄时间分年、分月',
+  album: '按相册分开',
+  flat: '都放在这一个目录里',
+  custom: '按自定义模板分',
+};
+
 onLoad(() => {
   const req = picker.request;
-  const roots = connection.roots.length ? connection.roots : [];
+  const roots = switchableRoots.value;
+  if (!roots.length) { errorText.value = '未分配可用目录'; return; }
   const initial = req?.initial;
 
   spec.value = initial
@@ -72,7 +90,7 @@ onLoad(() => {
 });
 
 function isWithinRoots(path: string): boolean {
-  return connection.roots.some((r) => path === r || path.startsWith(`${r}/`));
+  return inUploadRoots(path, switchableRoots.value);
 }
 
 /** 面包屑：从根一路到当前目录，每一段都可点 */
@@ -82,15 +100,19 @@ const crumbs = computed(() => {
   let acc = '';
   for (const s of segs) {
     acc += `/${s}`;
-    out.push({ label: s, path: acc });
+    if (isWithinRoots(acc)) out.push({ label: s, path: acc });
   }
   return out;
 });
 
 /** 可以切换的根：多个存储根时提供切换入口，不必一路退回 */
-const switchableRoots = computed(() => connection.roots);
+const switchableRoots = computed(() => manual.value
+  ? session.myDirs.filter(d => d.exists).map(d => d.virtual) : connection.roots);
 
-const parentPath = computed(() => listing.value?.parent ?? null);
+const parentPath = computed(() => {
+  const path = listing.value?.parent;
+  return path && isWithinRoots(path) ? path : null;
+});
 
 const dirs = computed(() => (listing.value?.entries ?? []).filter((e) => e.type === 'dir'));
 const fileCount = computed(() => (listing.value?.entries ?? []).filter((e) => e.type === 'file').length);
@@ -115,6 +137,16 @@ const preview = computed(() =>
 const customTemplateValid = computed(
   () => spec.value.rule !== 'custom' || validTemplate((spec.value.custom ?? '').trim()),
 );
+
+/**
+ * 规则结论里那条例子的展示形态。
+ * 只留当前目录之下的部分：整条路径动辄六七段，把年月挤到屏幕外就白写了。
+ */
+const ruleSample = computed(() => {
+  const root = currentPath.value.replace(/\/+$/, '');
+  const full = preview.value;
+  return root && full.startsWith(root + '/') ? full.slice(root.length + 1) : full;
+});
 
 // —— 文件名模板 ——
 
@@ -172,14 +204,18 @@ function validTemplate(tpl: string): boolean {
 
 const canChoose = computed(
   () =>
-    Boolean(currentPath.value) &&
-    !loading.value &&
+    isWithinRoots(currentPath.value) && listing.value?.writable === true &&
+    !loading.value && !mkBusy.value && statInfo.value?.type === 'dir' &&
+    statInfo.value.path === currentPath.value &&
     statInfo.value?.writable === true &&
     customTemplateValid.value &&
     nameTemplateValid.value,
 );
 
 async function enter(path: string): Promise<void> {
+  if (closed || loading.value || mkBusy.value || !isWithinRoots(path)) return;
+  statInfo.value = null;
+  listing.value = null;
   if (!connection.client) {
     errorText.value = '还没有连接 NAS';
     return;
@@ -188,12 +224,11 @@ async function enter(path: string): Promise<void> {
   errorText.value = '';
   try {
     const res = await connection.client.listDir(path);
+    if (!isWithinRoots(res.path)) throw new Error('此目录不在授权范围内');
     listing.value = res;
     currentPath.value = res.path;
     // 顺带拿一次可写性与空间：一次请求顶两次，切目录时的等待感减半
-    statInfo.value = await connection.client
-      .statPath(res.path)
-      .catch(() => null);
+    statInfo.value = await connection.client.statPath(res.path);
   } catch (e) {
     listing.value = null;
     errorText.value = e instanceof NasError ? (e.hint ? `${e.message}（${e.hint}）` : e.message) : String(e);
@@ -212,13 +247,17 @@ function refresh(): void {
 
 async function makeDir(): Promise<void> {
   const name = mkName.value.trim();
-  if (!name || mkBusy.value || !connection.client) return;
+  if (!session.isAdmin || !name || !canChoose.value || !connection.client) return;
+  if (!isWithinRoots(currentPath.value.replace(/\/$/, '') + '/' + name) || name.includes('/')) {
+    uni.showToast({ title: '请输入有效的文件夹名', icon: 'none' }); return;
+  }
   mkBusy.value = true;
   try {
     const res = await connection.client.mkdir(currentPath.value, name);
     mkName.value = '';
     showMk.value = false;
     uni.showToast({ title: `已建 ${res.path}`, icon: 'none' });
+    mkBusy.value = false;
     await enter(res.path);
   } catch (e) {
     const msg = e instanceof NasError ? e.message : String(e);
@@ -237,7 +276,8 @@ async function choose(): Promise<void> {
   try {
     const st = await connection.client.statPath(currentPath.value);
     statInfo.value = st;
-    if (!st.writable) {
+    if (closed || picker.request !== req) return;
+    if (!st.exists || st.type !== 'dir' || !st.writable || st.path !== currentPath.value || !isWithinRoots(st.path)) {
       uni.showToast({ title: '这个目录不可写，换一个', icon: 'none', duration: 2600 });
       return;
     }
@@ -264,7 +304,8 @@ function rowClass(entry: FsEntry): string {
 <template>
   <view class="page">
     <view class="body">
-      <AppHeader title="选择 NAS 目录" :subtitle="picker.request?.title || ''" back />
+      <AppHeader :title="manual ? '选择上传文件夹' : '选个地方放'" :subtitle="picker.request?.title || ''" back />
+      <view v-if="manual" class="hint">点文件夹进入，文件将直接存入选定位置。仅本次有效。</view>
 
       <!-- 面包屑：点任一段直接跳回去 -->
       <view class="crumbs">
@@ -306,6 +347,7 @@ function rowClass(entry: FsEntry): string {
         <view>
           <view class="t">读不到这个目录</view>
           <view class="d">{{ errorText }}</view>
+          <text v-if="switchableRoots.length" class="more" @tap="enter(currentPath || switchableRoots[0])">返回并重新读取</text>
         </view>
       </view>
 
@@ -320,7 +362,7 @@ function rowClass(entry: FsEntry): string {
           v-for="e in dirs"
           :key="e.name"
           :class="rowClass(e)"
-          @tap="enter(currentPath + '/' + e.name)"
+          @tap="enter((currentPath === '/' ? '' : currentPath) + '/' + e.name)"
         >
           <view class="thumb" :class="{ g: !e.writable }">▣</view>
           <view class="main">
@@ -334,22 +376,22 @@ function rowClass(entry: FsEntry): string {
 
         <view v-if="!dirs.length" class="empty">
           <view class="big">这里没有子目录</view>
-          <view>可以直接选当前目录，或先新建一个</view>
+          <view v-if="canChoose">可以直接选当前目录{{ session.isAdmin ? '，或先新建一个' : '' }}</view>
         </view>
       </view>
 
       <view v-else-if="loading" class="empty">读取中…</view>
 
-      <view v-if="fileCount" class="hint">
+      <view v-if="fileCount && !manual" class="hint">
         该目录下还有 {{ fileCount }} 个文件。文件不参与选择，落点是目录。
       </view>
 
       <!-- 新建文件夹：就地建，不用切回 DSM -->
-      <view class="sect">
+      <view v-if="session.isAdmin && (canChoose || mkBusy)" class="sect">
         新建目录
         <text class="more" @tap="showMk = !showMk">{{ showMk ? '取消' : '在此处新建' }}</text>
       </view>
-      <view v-if="showMk" class="rows">
+      <view v-if="session.isAdmin && showMk && (canChoose || mkBusy)" class="rows">
         <view class="field">
           <text class="label">名称</text>
           <input v-model="mkName" placeholder="例如：手机备份" @confirm="makeDir" />
@@ -357,24 +399,36 @@ function rowClass(entry: FsEntry): string {
         </view>
       </view>
 
-      <!-- 子目录规则：和目录一起问清楚，避免回到上一页才发现照片全堆在一起 -->
+      <!--
+        放进去之后怎么分：默认就是按拍摄年月分，四个选项收进「换个方法」里。
+        让人先选「按日期 / 按相册 / 平铺 / 自定义」等于先考一遍四个词，
+        而九成人的答案就是默认那个；所以这里先给一句结论和一条样例路径。
+      -->
+      <template v-if="!manual">
       <view class="sect">
-        子目录规则
-        <text class="more" @tap="showRulePanel = !showRulePanel">{{ showRulePanel ? '收起' : '展开' }}</text>
+        放进去之后怎么分
+        <text class="more" @tap="showRulePanel = !showRulePanel">{{ showRulePanel ? '收起' : '换个方法' }}</text>
       </view>
-      <view class="chips rulechips">
-        <view
-          v-for="r in RULES"
-          :key="r"
-          class="chip"
-          :class="{ on: spec.rule === r }"
-          @tap="spec.rule = r"
-        >
-          {{ LAYOUT_LABELS[r] }}
+      <view class="rulesum">
+        <view class="rulesumhead">
+          {{ RULE_SUMMARY[spec.rule] }}<text class="rulesumhint">· 一般不用改</text>
         </view>
+        <view class="rulesumpath">例如 {{ ruleSample }}</view>
       </view>
 
       <template v-if="showRulePanel">
+        <view class="chips rulechips">
+          <view
+            v-for="r in RULES"
+            :key="r"
+            class="chip"
+            :class="{ on: spec.rule === r }"
+            @tap="spec.rule = r"
+          >
+            {{ LAYOUT_LABELS[r] }}
+          </view>
+        </view>
+
         <view v-if="spec.rule === 'custom'" class="rows rulebox">
           <view class="field">
             <text class="label">模板</text>
@@ -484,6 +538,7 @@ function rowClass(entry: FsEntry): string {
         </view>
       </template>
 
+      </template>
       <view v-if="statInfo && !statInfo.writable" class="banner warn" style="margin-top: 12px">
         <text class="ico">!</text>
         <view>
@@ -504,11 +559,11 @@ function rowClass(entry: FsEntry): string {
     <!-- 悬浮操作区：实时预览 + 确认 -->
     <view class="foot panel">
       <view class="preview">
-        <text class="plabel">文件将落到</text>
-        <text class="pval">{{ preview }}</text>
+        <text class="plabel">{{ manual ? '上传到' : '文件将落到' }}</text>
+        <text class="pval" :class="{ destination: manual }">{{ manual ? (listing?.path || '—') : preview }}</text>
       </view>
       <view class="btn" :class="{ disabled: !canChoose }" @tap="choose">
-        {{ canChoose ? '选择此目录' : !customTemplateValid || !nameTemplateValid ? '先修正模板' : '该目录不可写' }}
+        {{ loading || mkBusy ? '处理中…' : canChoose ? (manual ? '上传到此文件夹' : '选择此目录') : !customTemplateValid || !nameTemplateValid ? '先修正模板' : '该目录不可写' }}
       </view>
     </view>
   </view>
@@ -519,7 +574,35 @@ function rowClass(entry: FsEntry): string {
   margin: 12px 0 0;
 }
 .rulechips {
-  margin-bottom: 4px;
+  margin: 10px 0 4px;
+}
+/* 规则结论：一句话 + 一条真实路径，替掉原先四个待选的词 */
+.rulesum {
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel, rgba(127, 127, 127, 0.06));
+}
+.rulesumhead {
+  font-size: 14px;
+  font-weight: 600;
+}
+.rulesumhint {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+/* 长路径要能整行看到尾巴（年月在最末），所以不换行、靠右溢出 */
+.rulesumpath {
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .namechips {
   margin-bottom: 2px;
@@ -626,6 +709,11 @@ function rowClass(entry: FsEntry): string {
 .plabel {
   color: var(--muted);
   flex: none;
+}
+.pval.destination, .rootchips .chip, .meta > text:first-child {
+  white-space: normal;
+  word-break: break-all;
+  max-width: 100%;
 }
 .pval {
   flex: 1;

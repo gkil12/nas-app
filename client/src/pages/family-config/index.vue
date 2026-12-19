@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
+import { useStartupLoad } from '../../platform/startup';
 import AppHeader from '../../components/AppHeader.vue';
 import PillSwitch from '../../components/PillSwitch.vue';
 import { useConnectionStore } from '../../stores/connection';
@@ -39,6 +40,8 @@ import {
 const connection = useConnectionStore();
 const settings = useSettingsStore();
 const session = useSessionStore();
+const startup = useStartupLoad();
+const { loading, waiting: startupWaiting, timedOut: startupTimedOut } = startup;
 
 // —— 草稿：改的时候只动它，保存时才推上去 ——
 const draftTargets = ref<Record<string, RelativeTargetSpec>>({});
@@ -51,7 +54,7 @@ const expanded = ref<string>('');
 const notice = ref('');
 const flash = ref('');
 
-let baseline = '';
+const baseline = ref<string | null>(null);
 
 const client = computed(() => session.adminClient ?? connection.client);
 const rootVirtual = computed(() => session.rootVirtual || connection.roots[0] || '');
@@ -64,7 +67,7 @@ const serialize = (): string =>
     c: draftCrypto.value,
   });
 
-const dirty = computed(() => serialize() !== baseline);
+const dirty = computed(() => baseline.value !== null && serialize() !== baseline.value);
 
 const sources = computed(() =>
   SOURCE_META.map((m) => ({
@@ -73,6 +76,12 @@ const sources = computed(() =>
     spec: specOf(m.id),
   })),
 );
+
+const sourceGroups = computed(() => Array.from(new Set(sources.value.map(s => s.group)), name => ({
+  name,
+  items: sources.value.filter(s => s.group === name),
+})));
+const enabledCount = computed(() => sources.value.filter(s => s.on).length);
 
 /** 本机存着的老配置，用来决定要不要显示「把本机配置搬上去」 */
 const localCount = computed(() => Object.keys(settings.localTargets).length);
@@ -83,13 +92,17 @@ onShow(() => {
 });
 
 async function reload(): Promise<void> {
-  if (connection.online) await session.refresh();
-  syncFromStore();
+  await startup.run(async (isCurrent, waitedForStartup) => {
+    // 启动链已经恢复配置；热进入才主动刷新，避免冷启动重复拉取或复制默认草稿。
+    if (!waitedForStartup && connection.online) await session.refresh();
+    if (isCurrent()) syncFromStore();
+  });
 }
 
 /** 从 store 拉一份新的草稿。**有未保存的改动时不覆盖**，否则用户改一半被清掉 */
-function syncFromStore(): void {
-  if (baseline && dirty.value) return;
+function syncFromStore(discard = false): void {
+  if (dirty.value && !discard) return;
+  if (discard) notice.value = '';
   draftSources.value = { ...session.sources };
   draftPolicy.value = { ...session.familyPolicy };
   draftCrypto.value = session.config.crypto.enabled === true;
@@ -100,7 +113,7 @@ function syncFromStore(): void {
     if (!t[m.id]) t[m.id] = { virtual: m.defaultDir, rule: 'date' };
   }
   draftTargets.value = t;
-  baseline = serialize();
+  baseline.value = serialize();
 }
 
 function specOf(id: SourceId | string): RelativeTargetSpec {
@@ -162,7 +175,7 @@ async function save(): Promise<void> {
     notice.value = session.error || '保存失败';
     return;
   }
-  baseline = serialize();
+  baseline.value = serialize();
   syncFromStore();
   flash.value = `已保存，家庭里所有设备下次打开就会按新的来`;
 }
@@ -199,18 +212,21 @@ function goDirs(): void {
 </script>
 
 <template>
-  <view class="page">
+  <view class="page family-page">
     <view class="body">
       <AppHeader
         back
         title="家庭配置"
-        :subtitle="session.isAdmin ? '全家共用这一份' : '需要管理员'"
+        :subtitle="session.isAdmin ? '保存后对全家生效' : '需要管理员'"
         action="⟳"
         action-label="重新读取"
         @action="reload"
       />
 
-      <view v-if="!session.isAdmin" class="banner warn">
+      <view v-if="startupWaiting || (loading && !baseline)" class="card startup-state">
+        <view class="note" style="margin: 0">{{ startupTimedOut ? '正在连接 NAS，请稍候…' : '正在读取…' }}</view>
+      </view>
+      <view v-else-if="!session.isAdmin" class="banner warn">
         <text class="ico">!</text>
         <view style="flex: 1; min-width: 0">
           <view class="t">需要管理员身份</view>
@@ -222,52 +238,52 @@ function goDirs(): void {
         <view v-if="session.config.broken" class="banner err">
           <text class="ico">!</text>
           <view style="flex: 1; min-width: 0">
-            <view class="t">服务端的家庭配置读不出来</view>
+            <view class="t">无法读取 NAS 上的家庭配置</view>
             <view class="d">
-              服务端存着的那份 JSON 坏了。它没有被默认值悄悄替换——那会让「配置被写坏」
-              表现成「设置莫名其妙的回出厂」。在这里点一次保存就会重写一份修好它。
+              原配置已损坏。请核对下方设置，保存后将覆盖原配置。
             </view>
           </view>
         </view>
 
-        <view class="card">
-          <view class="kv"><text class="k">家庭</text><text class="v">{{ session.info?.name ?? '我的家庭' }}</text></view>
-          <view class="kv"><text class="k">成员</text><text class="v">{{ session.info?.members ?? '—' }} 位</text></view>
-          <view class="kv"><text class="k">家庭根目录</text><text class="v mono">{{ rootVirtual || '—' }}</text></view>
-          <view class="kv">
-            <text class="k">配置版本</text>
-            <text class="v">v{{ session.config.version }}<text v-if="dirty" class="badge w">有未保存改动</text></text>
+        <view class="card overview">
+          <view class="family-name">{{ session.info?.name || '我的家庭' }}</view>
+          <view class="metadata">
+            <text>{{ session.info?.members ?? '—' }} 位成员</text>
+            <text>配置版本 v{{ session.config.version }}</text>
+            <text v-if="dirty" class="badge w">未保存</text>
           </view>
+          <view class="directory">
+            <view class="caption">家庭根目录</view>
+            <text class="path" selectable>{{ rootVirtual || '—' }}</text>
+          </view>
+          <view class="link-row" @tap="goDirs">分配成员存储位置<view class="arrow" /></view>
         </view>
 
         <view v-if="canMigrate" class="banner info" style="margin-top: 12px">
           <text class="ico">i</text>
           <view style="flex: 1; min-width: 0">
-            <view class="t">本机有 {{ localCount }} 条落点还没搬上来</view>
+            <view class="t">可导入本机的 {{ localCount }} 个备份位置</view>
             <view class="d">
-              服务端还没有家庭配置，家人端现在用的还是各自手机上的老设置。
-              把本机的搬上来，全家就有了统一的一份。
+              家人目前各自使用本机设置。导入后，全家将共用本机的备份位置和策略。
             </view>
-            <view class="chip" style="margin-top: 8px" @tap="migrate">把本机配置搬上去</view>
+            <view class="chip" style="margin-top: 8px" @tap="migrate">导入为家庭配置</view>
           </view>
         </view>
 
         <!-- ———— 来源与落点 ———— -->
         <view class="sect">
-          备份哪些 · 存到哪儿
-          <text class="sub2">相对家庭根目录</text>
+          备份内容与位置
+          <text class="caption">已开启 {{ enabledCount }} / {{ sources.length }}</text>
         </view>
-
-        <view class="rows">
-          <view v-for="s in sources" :key="s.id" class="src">
-            <view class="row tap" @tap="toggleExpand(s.id)">
-              <view class="main">
-                <view class="n">
-                  {{ s.name }}
-                  <text class="badge">{{ s.group }}</text>
-                </view>
+        <view class="caption">点按来源名称可设置子目录和文件整理方式。每位成员的文件都存入各自分配的文件夹。</view>
+        <view v-for="group in sourceGroups" :key="group.name" class="rows source-group">
+          <view class="group-title">{{ group.name }}</view>
+          <view v-for="s in group.items" :key="s.id" class="src">
+            <view class="row source-row">
+              <view class="main expand-target" @tap="toggleExpand(s.id)">
+                <view class="n">{{ s.name }}<view class="arrow" :class="{ expanded: expanded === s.id }" /></view>
                 <view class="m">
-                  <template v-if="s.on">存入 {{ s.spec.virtual || '（默认目录）' }} · {{ LAYOUT_LABELS[s.spec.rule] }}</template>
+                  <template v-if="s.on">{{ s.spec.virtual || '成员默认目录' }} · {{ LAYOUT_LABELS[s.spec.rule] }}</template>
                   <template v-else>不备份</template>
                 </view>
               </view>
@@ -277,19 +293,18 @@ function goDirs(): void {
             <view v-if="expanded === s.id" class="detail">
               <view class="note" style="margin-top: 0">{{ s.hint }}</view>
               <view class="field">
-                <text class="label">存入的位置</text>
+                <text class="label">相对子目录</text>
                 <input
                   :value="s.spec.virtual"
-                  placeholder="例如：照片"
+                  :placeholder="'例如：' + s.defaultDir"
                   @input="(e: any) => setSpec(s.id, { virtual: e.detail.value })"
                 />
               </view>
               <view class="note" style="margin-top: 6px">
-                填相对路径（可以留空表示直接放在每个人的默认位置）。
-                每个家人实际落到「他的默认文件夹 + 这里填的路径」。
+                留空则存入成员的默认文件夹。填写「照片」后，将存入该文件夹下的「照片」子目录。
               </view>
 
-              <text class="label" style="margin-top: 12px">再往下分层</text>
+              <view class="label">文件整理方式</view>
               <view class="chips">
                 <view
                   v-for="r in RULES"
@@ -317,40 +332,43 @@ function goDirs(): void {
                 </view>
               </view>
               <view class="note" style="margin-top: 6px">
-                家里有几台手机都备份到这里时打开，先按设备分成一层，避免同名文件互相覆盖。
+                多台设备共用一个目录时，可按设备分开存放，避免同名文件冲突。
               </view>
             </view>
           </view>
         </view>
 
         <!-- ———— 同步策略 ———— -->
-        <view class="sect">什么时候传</view>
+        <view class="sect">自动备份条件</view>
 
         <view class="rows">
           <view class="row">
             <view class="main">
-              <view class="n">只在 WiFi 下自动备份</view>
-              <view class="m">关掉会用手机流量，家里老人不一定留意得到</view>
+              <view class="n">仅在 Wi-Fi 下备份</view>
+              <view class="m">关闭后可能使用移动流量</view>
             </view>
             <PillSwitch :model-value="draftPolicy.wifiOnly" @update:model-value="(v: boolean) => togglePolicy('wifiOnly', v)" />
           </view>
           <view class="row">
             <view class="main">
               <view class="n">只在充电时自动备份</view>
-              <view class="m">更省电，代价是白天可能一直没开始</view>
+              <view class="m">未接通电源时等待充电</view>
             </view>
             <PillSwitch :model-value="draftPolicy.chargingOnly" @update:model-value="(v: boolean) => togglePolicy('chargingOnly', v)" />
           </view>
           <view class="row">
             <view class="main">
               <view class="n">只在前台同步</view>
-              <view class="m">省电但慢；关掉则后台也能继续</view>
+              <view class="m">关闭后允许在后台继续同步</view>
             </view>
             <PillSwitch
               :model-value="draftPolicy.foregroundOnly"
               @update:model-value="(v: boolean) => togglePolicy('foregroundOnly', v)"
             />
           </view>
+        </view>
+        <view class="sect">文件管理</view>
+        <view class="rows">
           <view class="row">
             <view class="main">
               <view class="n">保留手机上的相册结构</view>
@@ -363,8 +381,8 @@ function goDirs(): void {
           </view>
           <view class="row">
             <view class="main">
-              <view class="n">手机删除时也删 NAS</view>
-              <view class="m">默认关闭。本产品是「归档」不是「镜像」——手滑删了不该连带删备份</view>
+              <view class="n">同步删除 NAS 文件</view>
+              <view class="m risk">开启后，在手机上删除文件也会删除 NAS 上的备份。建议保持关闭。</view>
             </view>
             <PillSwitch
               :model-value="draftPolicy.mirrorDeletes"
@@ -373,8 +391,9 @@ function goDirs(): void {
           </view>
         </view>
 
-        <text class="label" style="margin-top: 14px">上传限速</text>
-        <view class="chips">
+        <view class="sect">上传限速</view>
+        <view class="card pad">
+        <view class="chips speed-options">
           <view
             v-for="opt in [
               { v: 0, t: '不限速' },
@@ -390,8 +409,7 @@ function goDirs(): void {
             {{ opt.t }}
           </view>
         </view>
-        <view class="note">
-          备份把上行带宽吃满时，家里看视频会卡。限速能让备份「让一让」，慢一点但不断网。
+        <view class="caption speed-hint">限制备份速度可为视频通话等应用留出带宽。</view>
         </view>
 
         <!-- ———— 加密 ———— -->
@@ -401,20 +419,12 @@ function goDirs(): void {
             <view class="main">
               <view class="n">照片与文件先加密再上传</view>
               <view class="m">
-                加密在手机本地完成，<text class="hl">口令只留在这台手机上</text>，绝不上传 ——
-                否则服务端能解密，加密就没有意义了。
+                全家共用加密开关。口令仅保存在本机，不会上传到 NAS。
               </view>
             </view>
             <PillSwitch :model-value="draftCrypto" @update:model-value="(v: boolean) => (draftCrypto = v)" />
           </view>
-        </view>
-        <view class="note">
-          这里只是「要不要加密」这一位。真正设口令请到「我的 → 上传加密」。
-          <text class="lnk" @tap="goSecurity">去设置口令</text>
-        </view>
-
-        <view class="chips" style="margin-top: 18px">
-          <view class="chip" @tap="goDirs">给成员分存储位置</view>
+          <view class="link-row security-link" @tap="goSecurity">设置本机加密口令<view class="arrow" /></view>
         </view>
 
         <view v-if="notice" class="banner err" style="margin-top: 14px">
@@ -430,17 +440,15 @@ function goDirs(): void {
           <view style="flex: 1; min-width: 0"><view class="d">{{ flash }}</view></view>
         </view>
 
-        <view class="note" style="margin-top: 16px">
-          家人的手机上看不到这一页，也改不了这里的任何一项 —— 他们只有「备份」和「我的」。
-        </view>
+        <view class="note">只有管理员可以修改家庭配置。保存后，成员设备下次打开应用时会使用新设置。</view>
       </template>
     </view>
 
     <!-- 保存条：只在有改动时出现，平时不占地方 -->
-    <view v-if="session.isAdmin && dirty" class="savebar">
-      <view class="btn ghost" @tap="syncFromStore">放弃改动</view>
+    <view v-if="!startupWaiting && session.isAdmin && dirty" class="savebar">
+      <view class="btn ghost" @tap="syncFromStore(true)">放弃改动</view>
       <view class="btn" :class="{ disabled: session.saving }" @tap="save">
-        {{ session.saving ? '保存中…' : '保存并全家生效' }}
+        {{ session.saving ? '保存中…' : '保存家庭配置' }}
       </view>
     </view>
   </view>
@@ -452,26 +460,76 @@ function goDirs(): void {
   font-size: 15px;
   flex: none;
 }
-.src + .src {
-  margin-top: 8px;
+.family-page .body { padding-bottom: calc(112px + var(--safe-b)); }
+.family-page .sect, .metadata { flex-wrap: wrap; gap: 4px 12px; }
+.family-page .row .n, .family-page .row .m, .family-name, .path, .banner .d {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
-.src .row {
-  border-radius: var(--r-lg);
-}
-.detail {
-  padding: 4px 14px 14px;
-  border-top: 1px dashed var(--hair);
-}
-.sub2 {
-  float: right;
-  font-size: 11.5px;
+.family-page .row .m, .caption, .metadata {
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--muted);
   font-weight: 400;
 }
-.lnk {
-  color: var(--primary);
+.family-page .row .risk { color: var(--notice-ink); }
+.overview {
+  background: linear-gradient(145deg, var(--primary-soft), var(--paper) 75%);
+  padding: 16px 16px 0;
+}
+.family-name { font-size: 20px; font-weight: 700; }
+.metadata { display: flex; align-items: center; margin-top: 4px; }
+.directory { margin: 14px 0 10px; padding: 10px 12px; background: var(--paper); border-radius: 12px; }
+.path { display: block; margin-top: 3px; font: 14px/1.55 monospace; }
+.link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  font-weight: 550;
+  color: var(--primary-dark);
+}
+.security-link { padding: 0 15px; }
+.source-group { margin-top: 12px; }
+.group-title {
+  padding: 9px 15px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-size: 13px;
+  font-weight: 650;
+}
+.src + .src, .detail { border-top: 1px solid var(--hair); }
+.family-page .source-row { padding: 0 15px; border: 0; }
+.expand-target { padding: 12px 0; }
+.expand-target:active, .link-row:active { opacity: .65; }
+.expand-target .n { display: flex; align-items: center; gap: 8px; }
+.arrow {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-right: 3px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.expand-target .arrow { color: var(--muted); transform: rotate(45deg) translateY(-2px); }
+.expand-target .expanded { transform: rotate(225deg) translateY(-2px); }
+.detail { padding: 2px 14px 12px; background: var(--paper); }
+.detail .label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.detail .field input { min-width: 0; box-sizing: border-box; width: 100%; }
+.speed-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.speed-options .chip { display: flex; align-items: center; justify-content: center; padding: 0 2px; min-height: 40px; }
+.speed-hint { margin-top: 10px; }
+@media (max-width: 390px) {
+  .speed-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .family-page .body { padding-inline: 12px; }
+  .family-page .row { gap: 8px; }
 }
 .savebar {
+  box-sizing: border-box;
+  max-width: var(--content-max, 600px);
+  margin: 0 auto;
   position: fixed;
   left: 12px;
   right: 12px;
@@ -489,5 +547,8 @@ function goDirs(): void {
 }
 .savebar .btn {
   flex: 1;
+  min-width: 0;
+  padding: 10px 4px;
+  font-size: 14px;
 }
 </style>

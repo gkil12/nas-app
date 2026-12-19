@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
-import { ThumbCache, thumbDataUrl } from '../shared/thumbcache';
+import { computed, shallowReactive, shallowRef } from 'vue';
+import { thumbDataUrl } from '../shared/thumbcache';
 import type { MediaEntry } from '../shared/mediascan';
 import { monthSections } from '../shared/timeline';
 import { selectMediaBridge, type NativeMediaBridge } from '../platform/native-media';
@@ -14,12 +14,46 @@ import { selectMediaBridge, type NativeMediaBridge } from '../platform/native-me
  */
 
 export const useGalleryStore = defineStore('gallery', () => {
-  const entries = ref<MediaEntry[]>([]);
+  const entries = shallowRef<MediaEntry[]>([]);
 
-  // LRU 缓存只存「字节」；data URL 单独放一份响应式表，供模板直接绑定
-  const cache = new ThumbCache(50 * 1024 * 1024);
-  const urls = ref<Record<string, string>>({});
-  const inflight = new Set<string>();
+  // 只保存实际用于显示的 URL，不同时持有 JPEG 字节。只让对应格子订阅更新。
+  const urls = shallowReactive(new Map<string, { url: string; revision: string }>());
+  const order = new Map<string, number>();
+  const inflight = new Map<string, { revision: string; result: Promise<string> }>();
+  const maxBytes = 50 * 1024 * 1024;
+  const maxCount = 2048;
+  let bytes = 0;
+  // 多个月份、快速滚动或观察器不可用时也不能同时发起大量原生解码。
+  const waiting: Array<() => void> = [];
+  let available = 3;
+  let generation = 0;
+  async function withDecoder(read: () => Promise<string>): Promise<string> {
+    const started = generation;
+    if (available) available--;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      return started === generation ? await read() : '';
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else available++;
+    }
+  }
+
+  function remember(key: string, revision: string, url: string): void {
+    const size = 2 * (key.length + revision.length + url.length);
+    if (size > maxBytes) return;
+    bytes += size - (order.get(key) ?? 0);
+    order.delete(key);
+    order.set(key, size);
+    while (bytes > maxBytes || order.size > maxCount) {
+      const oldest = order.keys().next().value!;
+      bytes -= order.get(oldest)!;
+      order.delete(oldest);
+      urls.delete(oldest);
+    }
+    urls.set(key, { url, revision });
+  }
 
   let bridge: NativeMediaBridge | null = null;
   const bridgeOf = (): NativeMediaBridge => (bridge = bridge ?? selectMediaBridge());
@@ -27,48 +61,58 @@ export const useGalleryStore = defineStore('gallery', () => {
   const canThumb = computed(() => bridgeOf().capabilities().assets === true);
 
   function setEntries(list: MediaEntry[]): void {
+    generation++;
     entries.value = list;
-    urls.value = {};
+    urls.clear();
     inflight.clear();
-    cache.clear();
+    order.clear();
+    bytes = 0;
   }
 
-  const keyOf = (e: MediaEntry): string => `${e.isVideo ? 'v' : 'i'}:${e.id}`;
+  type ThumbKey = Pick<MediaEntry, 'id' | 'isVideo'> & Partial<Pick<MediaEntry, 'mtime' | 'size'>>;
+  const keyOf = (e: ThumbKey): string => `${e.isVideo ? 'v' : 'i'}:${e.id}`;
+  const versionOf = (e: ThumbKey) => `${e.mtime}-${e.size}`;
 
   /**
-   * 取一张缩略图的 data URL。命中的返回字符串，没命中触发后台加载并返回空串
-   * （模板显示占位，加载完成后由响应式表刷新）。
+   * 仅读缓存，不触发系统相册访问。传输记录和选片页共用已加载的图片。
    */
-  function thumbUrl(e: MediaEntry): string {
-    return urls.value[keyOf(e)] ?? '';
+  function thumbUrl(e: ThumbKey): string {
+    const key = keyOf(e);
+    const hit = urls.get(key);
+    if (!hit || (e.mtime !== undefined && hit.revision !== versionOf(e))) return '';
+    const size = order.get(key)!;
+    order.delete(key);
+    order.set(key, size);
+    return hit.url;
   }
 
   /** 后台加载缩略图。返回 data URL，失败/拿不到返回空串 */
   async function loadThumb(e: MediaEntry, maxPx = 512): Promise<string> {
     const key = keyOf(e);
-    const hit = urls.value[key];
+    const hit = thumbUrl(e);
     if (hit) return hit;
-
-    const cached = cache.get(key);
-    if (cached) {
-      const url = thumbDataUrl(cached);
-      urls.value[key] = url;
-      return url;
-    }
-    if (inflight.has(key)) return '';
-    inflight.add(key);
-    try {
-      const got = await bridgeOf().getThumbnail(e.id, maxPx, e.isVideo);
+    const revision = versionOf(e);
+    const pending = inflight.get(key);
+    if (pending?.revision === revision) return pending.result;
+    const fetchUrl = async () => {
+      const native = bridgeOf();
+      // compressImage only accepts photos; video posters still use the native frame extractor.
+      if (native.getThumbnailUrl && !e.isVideo) {
+        return native.getThumbnailUrl(e.id, maxPx, revision);
+      }
+      const got = await native.getThumbnail(e.id, maxPx, e.isVideo);
       if (!got || !got.bytes.length) return '';
-      cache.set(key, got);
-      const url = thumbDataUrl(got);
-      urls.value[key] = url;
-      return url;
-    } catch {
-      return '';
-    } finally {
+      return thumbDataUrl(got);
+    };
+    const result = withDecoder(fetchUrl).catch(() => '').then((url): string => {
+      // 重新扫描或同一资源发生编辑后，旧结果不能写回或清掉新请求。
+      if (inflight.get(key)?.result !== result) return '';
       inflight.delete(key);
-    }
+      if (url) remember(key, revision, url);
+      return url;
+    });
+    inflight.set(key, { revision, result });
+    return result;
   }
 
   /** 按「月」分组的扁平段，网格页吸顶标题用 */

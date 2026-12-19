@@ -1,28 +1,25 @@
 <script setup lang="ts">
 import { haptic } from '../platform/haptic';
+const statusHeight = Number(uni.getSystemInfoSync().statusBarHeight) || 0;
 
-/**
- * 页头。
- *
- * 用自绘页头而不是原生导航栏：原生栏的毛玻璃、圆角、高度在三端表现不一致，
- * 而本产品的视觉主线就是磨玻璃 + 胶囊，交给原生渲染会立刻破功。
- * 所以 pages.json 里全部设成 navigationStyle: custom，页头统一由这里负责。
- */
-withDefaults(
+/** 主页面及二级页面共用页头，状态栏高度由 .hdr 处理。 */
+const props = withDefaults(
   defineProps<{
     title: string;
     subtitle?: string;
-    /** 显示返回胶囊。二级页（目录选择器、传输详情）用它 */
+    /** 二级页显示返回按钮与紧凑标题 */
     back?: boolean;
+    /** 返回当前页的上一级内容（例如文件夹），而不是离开当前页面 */
+    backToParent?: boolean;
     /** 右侧图标按钮，传 emoji 或单字 */
     action?: string;
     /** 右侧动作的可达性描述，读屏用 */
     actionLabel?: string;
   }>(),
-  { subtitle: '', back: false, action: '', actionLabel: '操作' },
+  { subtitle: '', back: false, backToParent: false, action: '', actionLabel: '操作' },
 );
 
-const emit = defineEmits<{ (e: 'action'): void }>();
+const emit = defineEmits<{ (e: 'action'): void; (e: 'back'): void }>();
 
 function doAction(): void {
   haptic();
@@ -30,6 +27,10 @@ function doAction(): void {
 }
 
 function goBack(): void {
+  if (props.backToParent) {
+    emit('back');
+    return;
+  }
   const pages = getCurrentPages();
   if (pages.length > 1) {
     uni.navigateBack();
@@ -41,24 +42,29 @@ function goBack(): void {
 </script>
 
 <template>
-  <view class="hdr">
-    <view v-if="back" class="iconbtn" @tap="goBack">
-      <text class="chev">‹</text>
+  <view class="hdr" :class="{ secondary: back || backToParent }" :style="statusHeight ? { paddingTop: `${statusHeight + 14}px` } : {}">
+    <view v-if="back || backToParent" class="iconbtn" role="button" :aria-label="backToParent ? '返回上一级' : '返回'" @tap="goBack">
+      <view class="back-mark" aria-hidden="true" />
     </view>
-    <view class="ttl">
+    <view class="ttl" role="heading" aria-level="1">
       {{ title }}
       <text v-if="subtitle" class="sub">{{ subtitle }}</text>
     </view>
+    <slot name="tools" />
     <view v-if="action" class="iconbtn" role="button" :aria-label="actionLabel" @tap="doAction">
-      <text>{{ action }}</text>
+      <image v-if="action === '⟳'" class="header-refresh" src="/static/nav/refresh.svg" aria-hidden="true" />
+      <text v-else>{{ action }}</text>
     </view>
   </view>
 </template>
 
 <style scoped>
-.chev {
-  font-size: 22px;
-  line-height: 1;
-  margin-top: -2px;
+.back-mark {
+  width: 10px;
+  height: 10px;
+  margin-left: 4px;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: rotate(45deg);
 }
 </style>

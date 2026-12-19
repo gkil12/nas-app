@@ -50,10 +50,10 @@ scp -r server/* 你的用户名@NAS_IP:/volume1/docker/nas_app/
 
 ```yaml
     environment:
-      NAS_ROOTS: "/chunchu:/volume2/chunchu"
+      NAS_ROOTS: "/nas-data:/volume2/nas-data"
 ```
 
-逗号分隔可配多条：`/photo:/volume1/photo,/chunchu:/volume2/chunchu`。
+逗号分隔可配多条：`/photo:/volume1/photo,/nas-data:/volume2/nas-data`。
 在 Container Manager 的图形界面里就能改，不必 SSH 编辑文件，回滚也方便。
 
 #### 方式 B：用 config.json
@@ -81,10 +81,10 @@ vi config.json              # 按你的真实环境修改
 {
   "roots": [
     { "virtual": "/photo",     "disk": "/volume1/photo",     "label": "照片" },
-    { "virtual": "/chunchu",   "disk": "/volume2/chunchu",   "label": "归档" },
+    { "virtual": "/nas-data", "disk": "/volume2/nas-data", "label": "归档" },
     { "virtual": "/media",     "disk": "/volume2/media",     "label": "影音" }
   ],
-  "defaultTarget": "/chunchu/手机备份"
+  "defaultTarget": "/nas-data/手机备份"
 }
 ```
 
@@ -94,7 +94,7 @@ vi config.json              # 按你的真实环境修改
 | `disk` | 容器内的真实位置，由 docker-compose 挂载进来 | 服务端 |
 | `defaultTarget` | 没单独指定落点的同步源默认去哪 | 客户端 |
 
-为什么要分成两个：群晖的共享文件夹 `/chunchu` 物理上在 `/volume2/chunchu`；
+为什么要分成两个：NAS 的共享文件夹虚拟名与容器内的磁盘路径可以不同；
 如果你还有第二块存储空间，媒体文件夹可能是 `/volume1/media` —— 名字和物理位置完全对不上。
 分开之后，**你在 App 里看到的路径和在 DSM 里看到的完全一致**，不用做心算。
 
@@ -105,14 +105,14 @@ vi config.json              # 按你的真实环境修改
 ```yaml
     volumes:
       - /volume1/docker/nas_app/data:/data      # 元数据 / 分片暂存 / 回收站
-      - /volume2/chunchu:/volume2/chunchu       # → NAS_ROOTS 里的 /chunchu
+      - /volume2/nas-data:/volume2/nas-data   # → NAS_ROOTS 里的 /nas-data
       - /volume1/photo:/volume1/photo           # → 追加的 /photo（按需）
 ```
 
 同时把 `user:` 改成你有权访问这些文件夹的账号，SSH 里查：
 
 ```bash
-id 你的用户名        # uid=1026(you) gid=100(users) → user: "1026:100"
+id 你的用户名        # 查看实际 uid:gid，并同步设置 user: "<UID>:<GID>"
 ```
 
 > ⚠️ **最容易踩的坑**：如果 `disk` 路径在宿主机上不存在（比如你其实没有 volume2），
@@ -132,8 +132,8 @@ sudo docker compose logs -f
 
 ```
 根目录映射自检
-  ✓ /photo             → /volume1/photo · 剩余 1.82 TB
-  ✓ /documents         → /volume1/documents · 剩余 1.82 TB
+  ✓ /photo             → /volume1/photo · 剩余 <可用空间>
+  ✓ /documents         → /volume1/documents · 剩余 <可用空间>
   ⚠ /media             → /volume2/media
       并非挂载点，很可能是 Docker 自动创建的空目录 —— 文件写进去了但不会出现在 DSM 里
 
@@ -192,7 +192,7 @@ volumes:
 | --- | --- | --- |
 | `NAS_TLS_MIN` | `TLSv1.2` | TLS 最低版本，可提到 `TLSv1.3` |
 | `NAS_CORS_ORIGIN` | `*`（放通） | 逗号分隔的 Origin 白名单；设了就只对这些来源下发 CORS 头 |
-| `NAS_TRUST_PROXY` | `false` | 是否信任 `X-Forwarded-For` |
+| `NAS_TRUST_PROXY` | `false` | 是否信任反代头（`X-Forwarded-For` / `CF-Connecting-IP` / `X-Real-IP`，并用于 `X-Forwarded-Proto`） |
 | `NAS_AUTH_FAIL_LIMIT` | `20` | 认证失败多少次后短暂封锁该来源 |
 | `NAS_AUTH_FAIL_WINDOW` | `300000` | 失败计数的滑动窗口（毫秒） |
 | `NAS_AUTH_LOCK` | `60000` | 封锁时长（毫秒） |
@@ -208,6 +208,72 @@ volumes:
 
 失败限速只数 **401**（凭据不对），不数 403（那是权限不够，得先有一把有效令牌）；
 认证一旦成功立即清零计数 —— 家庭用户手滑打错几次不该被记住。
+
+### 6.5 接入方式协商（IPv6 / 反代 / 隧道）
+
+`GET /api/v1/ping` 的 `access` 块把「怎么找到我」告诉客户端（旧服务端没有这个字段，客户端按无处理）：
+
+- `listen`：`{ host, ipv6, dualStack }`。默认 `host: "0.0.0.0"` 只监听 IPv4；
+  **`NAS_HOST=::`**（或 config.json `"host": "::"`）才同时监听 IPv4+IPv6（同一端口，双栈）。
+  IPv6 直连填 `http://[2408:xxxx::1]:8686`，还要路由器/防火墙放行 8686。
+- `clientIp` / `clientFamily`：本次请求的源地址与族（IPv4 / IPv6）。
+- `trustedProxy`：只有 `NAS_TRUST_PROXY=true` 才还原反代头：`CF-Connecting-IP` → `X-Forwarded-For` 第一段
+  → `X-Real-IP`，以及 `X-Forwarded-Proto` 判 https。默认 `false` —— 直连时这些头客户端能自己写。
+- `routes`：运维登记在 **`NAS_ACCESS_ROUTES`** 里的入口目录。写法：`kind=url` 逗号分隔，最多 32 条；
+  `kind` ∈ `ipv6 | p2p | tailscale | cloudflare | relay`（别名 tailcat→tailscale）。
+  例：`NAS_ACCESS_ROUTES="ipv6=http://[2408::1]:8686,cloudflare=https://nas.example.com,tailscale=http://100.78.12.3:8686"`。
+  也可以用 config.json 的 `accessRoutes: [{"kind":"tailscale","url":"http://100.78.12.3:8686","label":"家里的 Tailscale"}]`。
+  URL 必须 http/https，不能带账号密码/query/hash，`cloudflare` 必须 https；写错任意一条都拒绝启动，不静默跳过。
+- `capabilities`：`ipv6` / `trustedProxy` / `cloudflareHeader` / `routeKinds` —— 只说明服务端知道什么，**不保证可达**。
+
+客户端会消费这份目录：`/ping` 返回的 `access.routes` 在「测试连接」后直接进入候选线路池，
+连接成功时自动并入本机档案的 `routes`（与手填的 IPv6 / P2P / Tailscale / Cloudflare / 中转线路同等参与并发探测、按延迟择优），
+分享邀请码时也会带着这些线路。不需要用户再抄一遍地址。
+
+Cloudflare Tunnel 用 cloudflared 把域名转 `http://localhost:8686` 并设 `NAS_TRUST_PROXY=true`
+（Cloudflare 会带 `CF-Connecting-IP`）；Tailscale 装好后把 `http://100.x.x.x:8686` 登记为 `tailscale`；
+这些仍是外部组件，本服务只登记入口。**服务器中转与 P2P 打洞信令是内建的**，见 6.6 / 6.7。
+另新增免鉴权 `GET /api/v1/health`：只回 `ok/version/serverTime/uptimeSec`，给监控探活。
+
+### 6.6 内建服务器中转（relay）—— 没公网 IP 也能连
+
+`server/src/relay.js` 自带一台零依赖的 relay：一部公网小机器跑 `node src/relay.js`，
+NAS 端**主动用 WebSocket 连出去**（家里不用开端口），手机打 `/t/<room>/...` 的请求就经这条长连接
+原样转给 NAS 的 nas-sync HTTP 服务，响应原路回来。请求、body、响应头都保留。
+
+```bash
+# 公网机器（需要 Node >=22）
+NAS_RELAY_PORT=8787 NAS_RELAY_ROOM=<房间号> NAS_RELAY_TOKEN=<16位以上随机串> node src/relay.js
+# NAS 侧（同一个 NAS 服务的环境变量）
+NAS_RELAY_PUBLIC_URL=https://relay.example.com  # 公网基址（前面接自己的 HTTPS 反代或直接用 http）
+NAS_RELAY_ROOM=<同一个房间号> NAS_RELAY_TOKEN=<同一个 token>
+```
+
+配齐后 NAS 启动会自动起 RelayAgent（在 index.js 的 start()），`/api/v1/ping` 的 `access.routes`
+自动多出一条 `{"id":"builtin-relay","kind":"relay","url":"https://relay.example.com/t/<room>","label":"服务器中转（内建）"}`，
+`access.capabilities.builtinRelay=true`。客户端不用手填。可选 `NAS_RELAY_TARGET` 指定转回的本机地址
+（默认 `http://127.0.0.1:<NAS_PORT>`）。没有 Agent 在线时极速返回 502 `RELAY_AGENT_OFFLINE`；
+Agent 断线会指数退避重连。room 同时只有一个最新 Agent（重连时顶掉旧的）。
+
+### 6.7 内建 P2P 打洞信令（UDP rendezvous）
+
+`server/src/p2p.js` 是无依赖的 UDP rendezvous：两个 peer 先向它 `join`，它把**观察到的对方公网
+地址:端口**告诉彼此，两边同时向这个地址发 UDP 包 —— 就是 UDP 打洞（简化版 STUN）。打洞成功后
+数据直接双边收发，不再经过服务器（`createP2PPeer().on('message')`）。
+
+| 环境变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `NAS_P2P_PORT` | 不设 = 不启动 | 在同一进程起 UDP rendezvous 的端口（如 `9478`，还需在路由/防火墙放行 UDP） |
+| `NAS_P2P_TOKEN` | 空 | rendezvous 的共享 token；不设则不校验 |
+| `NAS_P2P_RENDEZVOUS` | — | 也可以只公告一个外部已部署的 `host:port`，不在本机起 UDP 监听 |
+
+`/api/v1/ping` 的 `access.capabilities.p2pRendezvous` 会给出 `udp://<host>:<port>`。核心 API：
+`createRendezvousServer({port,token})` 与 `createP2PPeer({rendezvous,room,token,id})`。
+打洞后可用 `attachP2PHttpServer(peer,{targetUrl})` + `createP2PHttpClient(peer).request(method,path)`
+把 `/api/v1/ping` 这类请求走 P2P 通道（`test/p2p.mjs` 实测）。
+**限制**：对称型 NAT（部分 4G/5G 热点）打洞必失败 —— 客户端 core/linkLayer.ts 的并发探测自然会
+回落到 relay 或其他线路；不要承诺「P2P 100% 成功」。端到端自测见 `test/p2p.mjs`（真 UDP 收发）与
+`test/relay.mjs`（真 HTTP 服务 + 真 WebSocket 反代）。
 
 ### 7. 照片引擎（可选，PiGallery2）
 
@@ -271,14 +337,15 @@ npm test                     # 295 项：配置层 50 + 限速 15 + 端到端 23
 
 ## 三、API
 
-所有接口除 `ping` 外都需要请求头 `Authorization: Bearer <token>`。
+所有接口除 `ping` 与 `health` 外都需要请求头 `Authorization: Bearer <token>`。
 错误统一返回 `{ ok:false, code, message }`，`code` 供客户端分类重试。
 
 ### 探测与状态
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/ping` | 免鉴权。返回版本、分片大小、根目录列表、支持的特性 |
+| GET | `/api/v1/ping` | 免鉴权。返回版本、分片大小、根目录列表、支持的特性，以及 `access` 接入协商块 |
+| GET | `/api/v1/health` | 免鉴权。只回 `ok / service / version / serverTime / uptimeSec`，不读任何业务数据 |
 | GET | `/api/v1/stats` | 文件数、总字节、按类型分布、Top 设备、配额、卷空间 |
 | GET | `/api/v1/stats/trend?days=` | 按天聚合的入库趋势。`days` 1–365，缺日自动补 0 |
 
@@ -444,7 +511,7 @@ npm test                     # 295 项：配置层 50 + 限速 15 + 端到端 23
 | --- | --- | --- |
 | 启动报 `/proc/self/mountinfo` 读不到 | 非 Linux | 正常，本机开发时跳过挂载校验 |
 | 启动报「配置路径 … 是目录而不是文件」 | compose 挂了不存在的 config.json，被 Docker 建成了空目录 | `rmdir` 掉它再 `node src/cli.js init`；或删掉该挂载，改用 `NAS_ROOTS` 环境变量 |
-| 启动报 `NAS_ROOTS 每条应为 virtual:disk 形式` | 环境变量写法有误 | 确认是 `/chunchu:/volume2/chunchu`（冒号分隔，不是 `=`）；多条用逗号 |
+| 启动报 `NAS_ROOTS 每条应为 virtual:disk 形式` | 环境变量写法有误 | 确认是 `/nas-data:/volume2/nas-data`（冒号分隔，不是 `=`）；多条用逗号 |
 | 启动报 `配置文件 … 解析失败` | config.json 是坏 JSON | 修好语法；服务端刻意不静默回落，半份配置比没有更危险 |
 | 自检标 `⚠ 并非挂载点` | 宿主机没有该路径，Docker 建了空目录 | 补挂载，或从 `roots` 里删掉这一条 |
 | 自检标 `✗ 不可写` | 容器运行用户的权限不够 | 改 `user:` 为共享文件夹属主，见 `id 用户名` |

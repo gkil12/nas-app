@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { onLoad, onShow } from '@dcloudio/uni-app';
+import { useStartupLoad } from '../../platform/startup';
 import AppHeader from '../../components/AppHeader.vue';
 import { useConnectionStore } from '../../stores/connection';
 import { useSessionStore } from '../../stores/session';
@@ -40,7 +41,8 @@ const draft = ref<string[]>([]);
 /** 服务端当前的样子。用来显示 exists 状态与「有没有改动」 */
 const saved = ref<DirEntry[]>([]);
 
-const loading = ref(false);
+const startup = useStartupLoad();
+const { loading, waiting: startupWaiting, timedOut: startupTimedOut } = startup;
 const busy = ref(false);
 const error = ref('');
 const notice = ref('');
@@ -88,34 +90,33 @@ onShow(() => {
 });
 
 async function load(): Promise<void> {
-  const c = client.value;
-  if (!c || !userId.value) return;
-  loading.value = true;
-  error.value = '';
-  try {
+  await startup.run(async (isCurrent) => {
+    const c = client.value;
+    if (!c || !userId.value) return;
+    error.value = '';
     const dirs = await session.loadMemberDirs(userId.value);
+    if (!isCurrent()) return;
     if (dirs === null) {
       error.value = session.error || '读不到分配情况';
       return;
     }
     saved.value = dirs;
     draft.value = dirs.map((d) => d.dir);
-    void loadCandidates();
-  } finally {
-    loading.value = false;
-  }
+    await loadCandidates(isCurrent);
+  });
 }
 
 /**
  * 根下已有的目录。只为「挑一个」服务，拉不到就不显示这一块 ——
  * 输入框照样能用手打，不该因为一个便利功能失败而挡住主流程。
  */
-async function loadCandidates(): Promise<void> {
+async function loadCandidates(isCurrent: () => boolean): Promise<void> {
   const c = client.value;
   const root = rootVirtual.value;
-  if (!c || !root) return;
+  if (!c || !root || !isCurrent()) return;
   try {
     const r = await c.listDir(root);
+    if (!isCurrent()) return;
     candidates.value = r.entries
       // 只列**可写**的目录：列出一个不可写的，管理员点了、建了、家人传不上去，
       // 报错还会是「权限」—— 而问题其实在更早一步就注定了
@@ -124,7 +125,7 @@ async function loadCandidates(): Promise<void> {
       .filter((name) => name && name !== '.' && name !== '..')
       .slice(0, 40);
   } catch {
-    candidates.value = [];
+    if (isCurrent()) candidates.value = [];
   }
 }
 
@@ -253,7 +254,10 @@ async function createAndAssign(): Promise<void> {
         @action="load"
       />
 
-      <view v-if="!client" class="banner warn">
+      <view v-if="startupWaiting" class="card startup-state">
+        <view class="note" style="margin: 0">{{ startupTimedOut ? '正在连接 NAS，请稍候…' : '正在读取…' }}</view>
+      </view>
+      <view v-else-if="!client" class="banner warn">
         <text class="ico">!</text>
         <view style="flex: 1; min-width: 0">
           <view class="t">需要管理员身份</view>

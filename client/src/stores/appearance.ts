@@ -2,7 +2,8 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { decideSimplified, type PerfMode } from '../shared/perf';
 import { applySimpleVisual, deviceSignals, startScrollDegrade } from '../platform/perf';
-import { loadAppearance, saveAppearance } from '../platform/storage';
+import { loadAppearance, loadUiTheme, saveAppearance, saveUiTheme } from '../platform/storage';
+import type { UiThemePrefs } from '../shared/uiTheme';
 
 /**
  * 外观 / 视觉降级。
@@ -20,20 +21,49 @@ export const useAppearanceStore = defineStore('appearance', () => {
   /** 当前为什么是/不是简化。手选与自动判定给的理由不同，界面上要如实显示 */
   const reason = ref('');
   const ready = ref(false);
+  const theme = ref<UiThemePrefs>(loadUiTheme());
+
+  function applyTheme(): void {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.dataset.th = theme.value.palette;
+    root.dataset.mat = theme.value.material;
+    if (theme.value.mode === 'system') delete root.dataset.theme;
+    else root.dataset.theme = theme.value.mode;
+  }
+
+  function setTheme(next: Partial<UiThemePrefs>): void {
+    theme.value = { ...theme.value, ...next };
+    saveUiTheme(theme.value);
+    applyTheme();
+  }
 
   function apply(): void {
     const d = decideSimplified(mode.value, deviceSignals());
     simplified.value = d.simplified;
     reason.value = d.reason;
     applySimpleVisual(d.simplified);
+    applyTheme();
   }
 
   /** 冷启动调用。同步执行，不 await 任何东西 —— 视觉判定不该排在网络后面 */
   function init(): void {
     mode.value = loadAppearance().mode;
+    theme.value = loadUiTheme();
     ready.value = true;
     apply();
     startScrollDegrade();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', (event) => {
+        if (event.key !== 'nas.uiTheme.v1' || !event.newValue) return;
+        try {
+          theme.value = JSON.parse(event.newValue) as UiThemePrefs;
+          applyTheme();
+        } catch {
+          // Ignore malformed external storage writes; local theme remains valid.
+        }
+      });
+    }
   }
 
   function setMode(next: PerfMode): void {
@@ -42,5 +72,5 @@ export const useAppearanceStore = defineStore('appearance', () => {
     apply();
   }
 
-  return { mode, simplified, reason, ready, init, apply, setMode };
+  return { mode, simplified, reason, ready, theme, init, apply, setMode, setTheme };
 });

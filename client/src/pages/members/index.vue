@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
+import { useStartupLoad } from '../../platform/startup';
 import AppHeader from '../../components/AppHeader.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import InviteSheet from '../../components/InviteSheet.vue';
 import { useConnectionStore } from '../../stores/connection';
+import { useSessionStore } from '../../stores/session';
 import { NasError } from '../../api/errors';
 import type { NasUser } from '../../api/types';
 
@@ -22,9 +24,11 @@ import type { NasUser } from '../../api/types';
  * 删了等于丢历史，所以服务端禁止删除/改名，这里也置灰。
  */
 const connection = useConnectionStore();
+const session = useSessionStore();
 
 const users = ref<NasUser[]>([]);
-const loading = ref(false);
+const startup = useStartupLoad();
+const { loading, waiting: startupWaiting, timedOut: startupTimedOut } = startup;
 const loadError = ref('');
 const busyId = ref('');
 
@@ -39,23 +43,23 @@ onShow(() => {
 });
 
 async function load(): Promise<void> {
-  const client = connection.client;
-  if (!client) return;
-  loading.value = true;
-  loadError.value = '';
-  rootOnlyBlocked.value = false;
-  try {
-    const r = await client.listUsers();
-    users.value = r.users;
-  } catch (e) {
-    if (e instanceof NasError && (e.code === 'ROOT_ONLY' || e.status === 403)) {
-      rootOnlyBlocked.value = true;
-      return;
+  await startup.run(async (isCurrent) => {
+    const client = session.authClient;
+    if (!client) return;
+    loadError.value = '';
+    rootOnlyBlocked.value = false;
+    try {
+      const r = await client.listUsers();
+      if (isCurrent()) users.value = r.users;
+    } catch (e) {
+      if (!isCurrent()) return;
+      if (e instanceof NasError && (e.code === 'ROOT_ONLY' || e.status === 403)) {
+        rootOnlyBlocked.value = true;
+        return;
+      }
+      loadError.value = e instanceof Error ? e.message : String(e);
     }
-    loadError.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loading.value = false;
-  }
+  });
 }
 
 function openCreate(): void {
@@ -64,7 +68,7 @@ function openCreate(): void {
 }
 
 async function create(): Promise<void> {
-  const client = connection.client;
+  const client = session.authClient;
   const name = newName.value.trim();
   if (!client || !name) return;
   busyId.value = 'create';
@@ -81,7 +85,7 @@ async function create(): Promise<void> {
 }
 
 function rename(u: NasUser): void {
-  const client = connection.client;
+  const client = session.authClient;
   if (!client || u.builtin) return;
   uni.showModal({
     title: '重命名成员',
@@ -104,7 +108,7 @@ function rename(u: NasUser): void {
 }
 
 function remove(u: NasUser): void {
-  const client = connection.client;
+  const client = session.authClient;
   if (!client || u.builtin) return;
   uni.showModal({
     title: '删除成员',
@@ -178,8 +182,11 @@ function openDirs(u: NasUser): void {
         @action="load"
       />
 
+      <view v-if="startupWaiting" class="card startup-state">
+        <view class="note" style="margin: 0">{{ startupTimedOut ? '正在连接 NAS，请稍候…' : '正在读取…' }}</view>
+      </view>
       <EmptyState
-        v-if="!connection.client"
+        v-else-if="!connection.client"
         icon="☁"
         title="还没有连上 NAS"
         desc="成员记在 NAS 上，连上之后才能管理。"

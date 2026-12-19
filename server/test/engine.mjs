@@ -5,21 +5,9 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
-/**
- * 照片引擎代理的端到端验收（阶段 1 ★，见 docs/PHOTO-MANAGER-PLAN.md §4.6）。
- *
- *   node test/engine.mjs
- *
- * ── 这个测试验证的是什么、不是什么 ─────────────────────────────
- * ✅ 验证：**我们这一层**的逻辑 —— 鉴权、双层隔离、路径映射、会话缓存与重登、
- *    二进制流的正确转发、引擎故障时的降级、成员与引擎账号的同步、凭据不泄漏。
- * ❌ 不验证：与**真 PiGallery2** 的对接。引擎 API 的路径与字段名全是照源码写的
- *    **假设**（§九），这里用一个**假引擎**按那份假设实现，所以测试全绿
- *    只说明「我们的逻辑自洽」，不说明「引擎真的这么答」。
- *    真机第一次接入时逐条核对 `src/engine.js` 顶部的适配器 —— 那是设计上唯一的改动点。
- *
- * 与 e2e.mjs/phase1.mjs 一样真起服务、真走 HTTP —— 隔离这种东西只有真跑一遍才算数。
- */
+/** HTTP contract tests for the PiGallery2 3.8.0 adapter. Fixtures follow
+ * upstream 940d328089a4c9fda92655b43568388f47a89da7 (UserRouter, ContentWrapper).
+ * These tests exercise our proxy; a real image smoke check remains separate. */
 
 const SERVER_DIR = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const RESULTS_DIR = path.join(SERVER_DIR, 'data-test-engine');
@@ -56,6 +44,7 @@ const TREE = {
   '/爸爸': { dirs: ['2026'], media: ['a.jpg', 'b.jpg'] },
   '/爸爸/2026': { dirs: [], media: ['c.jpg'] },
   '/孩子': { dirs: [], media: ['x.jpg'] },
+  '/media-types': { dirs: [], media: ['sample.mp3', 'sample.mov', 'sample.jpg', 'sample.pdf'] },
   // 专门给「并发首屏」用例用的一个干净成员目录（见第 7 节）
   '/并发': { dirs: [], media: ['p1.jpg', 'p2.jpg'] },
 };
@@ -107,7 +96,7 @@ async function startFakeEngine() {
     attempts: 0, // 已认证请求数（含被拒的）
     sizes: [], // 请求过的缩略图尺寸
     lastSearch: null,
-    csrfMissing: 0,
+    signatureMissing: 0,
     denyNext403: false,
     always401: false,
     hang: false,
@@ -131,7 +120,7 @@ async function startFakeEngine() {
             attempts: st.attempts,
             sizes: st.sizes,
             lastSearch: st.lastSearch,
-            csrfMissing: st.csrfMissing,
+            signatureMissing: st.signatureMissing,
           });
         }
         if (p === '/__fake/drop-sessions') {
@@ -145,7 +134,7 @@ async function startFakeEngine() {
       }
 
       /* ── 登录 ── */
-      if (p === '/pgapi/api/user/login') {
+      if (p === '/pgapi/user/login') {
         if (req.method !== 'POST') return send(res, 405, { error: { code: 'METHOD', message: 'POST only' } });
         if (st.hang) return hangForever(res);
         const body = JSON.parse((await readBody(req)) || '{}');
@@ -159,23 +148,23 @@ async function startFakeEngine() {
         st.sessions.add(sid);
         st.bySession.set(sid, c.username);
         st.logins.push(c.username);
-        return send(res, 200, { result: { sessionId: sid, csrfToken: `csrf-${sid}`, user: { name: c.username } } });
+        res.setHeader('set-cookie', [`pigallery2-session=${sid}; Path=/; HttpOnly`, `pigallery2-session.sig=signed-${sid}; Path=/; HttpOnly`]);
+        return send(res, 200, { result: { id: rec.id ?? 1, name: c.username, role: rec.role } });
       }
 
-      /* ── 以下全部需要会话 + CSRF-Token ── */
+      /* ── 以下全部需要签名 Cookie 会话 ── */
       st.attempts++;
       if (st.hang) return hangForever(res);
       if (st.always401) return send(res, 401, { error: { code: 'SESSION_EXPIRED', message: 'session not found' } });
-      const sid = req.headers['x-session-id'];
+      const sid = /(?:^|; )pigallery2-session=([^;]+)/.exec(req.headers.cookie || '')?.[1];
       const who = sid ? st.bySession.get(sid) : null;
       if (!who || !st.sessions.has(sid)) {
         return send(res, 401, { error: { code: 'SESSION_EXPIRED', message: 'session not found' } });
       }
-      // 除登录外所有已认证接口都必须带 CSRF-Token（§2.4）。这里强制校验 ——
-      // 于是「代理层到底发没发这个头」由测试客观验证，而不是靠读代码相信。
-      if (req.headers['csrf-token'] !== `csrf-${sid}`) {
-        st.csrfMissing++;
-        return send(res, 403, { error: { code: 'CSRF_TOKEN_MISMATCH', message: 'invalid CSRF token' } });
+      // Both cookie-session cookies must be forwarded.
+      if (!(req.headers.cookie || '').includes(`pigallery2-session.sig=signed-${sid}`)) {
+        st.signatureMissing++;
+        return send(res, 401, {error: {message: 'unsigned session'}});
       }
       if (st.denyNext403) {
         st.denyNext403 = false;
@@ -186,41 +175,43 @@ async function startFakeEngine() {
       const perms = st.users.get(who)?.permissions ?? [];
 
       /* ── 用户管理 ── */
-      if (p === '/pgapi/api/user/list' && req.method === 'GET') {
+      if (p === '/pgapi/user/list' && req.method === 'GET') {
         if (!isAdmin) return send(res, 403, { error: { code: 'NOT_AUTHORIZED', message: 'admin only' } });
-        return send(res, 200, { result: [...st.users.keys()].map((name) => ({ name })) });
+        return send(res, 200, { result: [...st.users.keys()].map((name) => ({ name, id: st.users.get(name).id ?? 1 })) });
       }
-      if (p === '/pgapi/api/user' && req.method === 'POST') {
+      if (p === '/pgapi/user' && req.method === 'PUT') {
         if (!isAdmin) return send(res, 403, { error: { code: 'NOT_AUTHORIZED', message: 'admin only' } });
         const nu = JSON.parse((await readBody(req)) || '{}').newUser || {};
         if (!nu.name) return send(res, 400, { error: { code: 'BAD_USER', message: 'name required' } });
         if (st.users.has(nu.name)) return send(res, 409, { error: { code: 'USER_EXISTS', message: 'already exists' } });
-        st.users.set(nu.name, { password: nu.password, permissions: nu.permissions || [], role: nu.role || 'User' });
+        if (nu.role !== 2 || nu.overrideAllowBlockList !== true || !Array.isArray(nu.allowDirectoryList)) return send(res, 400, { error: {message: 'invalid user contract'} });
+        st.users.set(nu.name, { id: st.users.size + 1, password: nu.password, permissions: nu.allowDirectoryList.map(d => d.value === '*' ? '/*' : '/' + d.value.replace(/\/\*$/, '*')), role: nu.role });
         return send(res, 200, { result: { name: nu.name } });
       }
-      if (p.startsWith('/pgapi/api/user/') && (req.method === 'PUT' || req.method === 'DELETE')) {
+      if (p.startsWith('/pgapi/user/') && (req.method === 'POST' || req.method === 'DELETE')) {
         if (!isAdmin) return send(res, 403, { error: { code: 'NOT_AUTHORIZED', message: 'admin only' } });
-        const name = decodeURIComponent(p.slice('/pgapi/api/user/'.length));
+        const id = Number(p.split('/')[3]);
+        const name = [...st.users.keys()].find(name => (st.users.get(name).id ?? 1) === id);
         if (!st.users.has(name)) return send(res, 404, { error: { code: 'NOT_FOUND', message: 'no such user' } });
         if (req.method === 'DELETE') {
           st.users.delete(name);
           return send(res, 200, { result: { name } });
         }
-        const u = JSON.parse((await readBody(req)) || '{}').user || {};
-        if (u.permissions) st.users.get(name).permissions = u.permissions;
+        const u = JSON.parse((await readBody(req)) || '{}').settings || {};
+        if (u.allowDirectoryList) st.users.get(name).permissions = u.allowDirectoryList.map(d => d.value === '*' ? '/*' : '/' + d.value.replace(/\/\*$/, '*'));
         return send(res, 200, { result: { name } });
       }
-      if (p === '/pgapi/api/user/me') {
+      if (p === '/pgapi/user/me') {
         if (!isAdmin) return send(res, 403, { error: { code: 'NOT_AUTHORIZED', message: 'admin only' } });
         return send(res, 200, { result: { name: who } });
       }
 
       /* ── 目录与媒体 ── */
-      const CP = '/pgapi/api/gallery/content';
+      const CP = '/pgapi/gallery/content';
       if (p === CP || p.startsWith(CP + '/')) {
         const segs = p.slice(CP.length).split('/').filter(Boolean).map(decodeURIComponent);
         let size = null;
-        if (segs.length && ['small', 'medium', 'large'].includes(segs[segs.length - 1])) size = segs.pop();
+        if (segs.length && ['320', '1080', '2160'].includes(segs[segs.length - 1])) size = ({320:'small',1080:'medium',2160:'large'})[segs.pop()];
         // 根目录：`content/*`（我们的适配器用 `*` 表示图片根，见 src/engine.js 的 ENGINE_ROOT）。
         // 假引擎必须按同一个约定解码，否则测出来的是「两边约定一致」，而不是「我们的逻辑对」。
         const enginePath =
@@ -245,39 +236,35 @@ async function startFakeEngine() {
         const node = TREE[enginePath];
         if (!node) return send(res, 404, { error: { code: 'NOT_FOUND', message: `no such directory: ${enginePath}` } });
         return send(res, 200, {
-          result: {
+          result: { map: { keywords: ['测试'] }, directory: {
             directories: node.dirs.map((n) => ({
               name: n,
               path: enginePath === '*' ? `/${n}` : `${enginePath}/${n}`,
             })),
             media: node.media.map((n) => ({
-              name: n,
-              type: 'photo',
-              size: 4242,
-              creationDate: 1700000000000,
-              metadata: { size: { width: 640, height: 480 }, keywords: ['测试'] },
+              n, m: {s: 4242, t: 1700000000, d: [640,480], k: [0]},
             })),
-          },
+          } },
         });
       }
 
       /* ── 搜索 / 联想 / 重索引 ── */
-      if (p.startsWith('/pgapi/api/search/')) {
-        const dto = JSON.parse(decodeURIComponent(p.slice('/pgapi/api/search/'.length)));
+      if (p.startsWith('/pgapi/search/')) {
+        const dto = JSON.parse(decodeURIComponent(p.slice('/pgapi/search/'.length)));
         st.lastSearch = dto;
         const out = [];
         for (const [k, v] of Object.entries(TREE)) {
           if (k === '*' || !allowedFor(perms, k)) continue;
           for (const m of v.media) {
-            out.push({ name: m, type: 'photo', size: 4242, creationDate: 1700000000000, metadata: {} });
+            out.push({ n: m, directory: {path: '/', name: k.slice(1)}, m: {s: 4242, t: 1700000000} });
           }
         }
-        return send(res, 200, { result: out });
+        return send(res, 200, { result: {map:{}, searchResult:{media:out}} });
       }
-      if (p.startsWith('/pgapi/api/autocomplete/')) {
+      if (p.startsWith('/pgapi/autocomplete/')) {
         return send(res, 200, { result: ['假日', '家人'] });
       }
-      if (p === '/pgapi/api/gallery/reindex') {
+      if (p === '/pgapi/admin/jobs/scheduled/Indexing/start' && req.method === 'POST') {
         return send(res, 200, { result: { ok: true } });
       }
 
@@ -409,24 +396,24 @@ let B = null; // 接入
 async function main() {
   ENGINE = await startFakeEngine();
 
-  /* ─────── 0. 未接入引擎：老部署行为一个字节都不变 ─────── */
-  section('0. 未配置 ENGINE_URL 时，照片层整体不存在');
+  /* ─────── 0. 未配置引擎：自研照片层顶上，老接口一个字节都不变 ─────── */
+  section('0. 未配置 ENGINE_URL 时，用自研照片层（引擎专属能力如实降级）');
   A = await boot({ dir: path.join(RESULTS_DIR, 'a') });
   {
     const s = await api(A, A.root, '/api/v1/photos/status');
-    check('status 如实回 configured=false', s.status === 200 && s.json.configured === false, JSON.stringify(s.json));
+    check('status 回 configured=true 且 mode=native（照片层不再整体消失）', s.status === 200 && s.json.configured === true && s.json.mode === 'native', JSON.stringify(s.json));
     const d = await api(A, A.root, '/api/v1/photos/dir');
-    check('dir 回 503 ENGINE_NOT_CONFIGURED', d.status === 503 && d.json.code === 'ENGINE_NOT_CONFIGURED', `${d.status} ${d.json?.code}`);
+    check('dir 照常能列（自研层目录优先，不回 503）', d.status === 200 && d.json.path === '/volume1', `${d.status} ${JSON.stringify(d.json?.path)}`);
     const t = await api(A, A.root, '/api/v1/photos/thumb?path=/volume1/x.jpg');
-    check('thumb 同样 503', t.status === 503 && t.json.code === 'ENGINE_NOT_CONFIGURED');
+    check('不存在的图 → 404 NOT_FOUND（而不是「引擎未接入」）', t.status === 404 && t.json.code === 'NOT_FOUND', `${t.status} ${t.json?.code}`);
     const e = await api(A, A.root, '/api/v1/photos/engine');
-    check('对账接口如实回 configured=false（与 status 同口径，不报错）', e.status === 200 && e.json.configured === false, `${e.status} ${JSON.stringify(e.json)}`);
+    check('引擎对账 → 501 NO_ENGINE（没有引擎可对账）', e.status === 501 && e.json.code === 'NO_ENGINE', `${e.status} ${e.json?.code}`);
     const noAuth = await api(A, null, '/api/v1/photos/status');
     check('未带令牌 → 401（新接口没有漏鉴权）', noAuth.status === 401);
     const ping = await api(A, null, '/api/v1/ping');
     check('老接口不受影响', ping.status === 200);
     const u = await api(A, A.root, '/api/v1/users', { method: 'POST', body: { name: '老部署成员' } });
-    check('建成员照常成功，且如实回 engine.skipped', u.status === 201 && u.json.engine?.skipped === true, JSON.stringify(u.json?.engine));
+    check('建成员照常成功，且如实回 engine.skipped（没有引擎账号要建）', u.status === 201 && u.json.engine?.skipped === true, JSON.stringify(u.json?.engine));
     await A.kill();
     A = null;
   }
@@ -459,7 +446,7 @@ async function main() {
 
     const r0 = await api(B, B.root, '/api/v1/photos/dir');
     check('主令牌看到的是唯一根（根内全量）', r0.status === 200 && r0.json.path === '/volume1', `${r0.status} ${r0.json?.path}`);
-    check('我们的根映射成引擎的图片根常量', r0.json.enginePath === '*', r0.json?.enginePath);
+    check('我们的根映射成引擎的图片根常量', r0.json.enginePath === '/', r0.json?.enginePath);
     check('根下两个目录', r0.json.directories.map((d) => d.name).join(',') === '爸爸,孩子', JSON.stringify(r0.json.directories));
 
     // 内置「家庭」成员的 dirs 是 ['']（升级前的历史归属）→ 也应看到整根
@@ -484,6 +471,10 @@ async function main() {
 
     const r3 = await api(B, dad.token, '/api/v1/photos/dir?path=' + encodeURIComponent('/volume1/爸爸/2026'));
     check('指定子目录', r3.status === 200 && r3.json.media[0]?.name === 'c.jpg' && r3.json.enginePath === '/爸爸/2026', JSON.stringify(r3.json.media));
+
+    const typed = await api(B, B.root, '/api/v1/photos/dir?path=' + encodeURIComponent('/volume1/media-types'));
+    const typeMap = Object.fromEntries((typed.json?.media || []).map((item) => [item.name, item.type]));
+    check('媒体目录按音频/视频/照片扩展名分类并排除文档', typeMap['sample.mp3'] === 'audio' && typeMap['sample.mov'] === 'video' && typeMap['sample.jpg'] === 'photo' && !('sample.pdf' in typeMap), JSON.stringify(typeMap));
   }
 
   /* ─────── 3. 第二层隔离 ─────── */
@@ -509,6 +500,16 @@ async function main() {
     await api(B, B.root, `/api/v1/users/${cu.json.user.id}/dirs`, { method: 'PUT', body: { dirs: [] } });
     const frozen = await api(B, tk.json.token, '/api/v1/photos/dir');
     check('未分配存储位置的成员 → 403 NO_DIR_ASSIGNED', frozen.status === 403 && frozen.json.code === 'NO_DIR_ASSIGNED', `${frozen.status} ${frozen.json?.code}`);
+
+    // 即使虚拟路径位于成员目录内，也不能沿 NAS 磁盘上的目录符号链接读到别的成员。
+    const storage = path.join(RESULTS_DIR, 'b', 'storage');
+    await fsp.mkdir(path.join(storage, '爸爸'), { recursive: true });
+    await fsp.mkdir(path.join(storage, '孩子'), { recursive: true });
+    const linkPath = path.join(storage, '爸爸', '越权链接');
+    await fsp.symlink(path.join(storage, '孩子'), linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    const linked = await api(B, dad.token, '/api/v1/photos/dir?path=' + encodeURIComponent('/volume1/爸爸/越权链接'));
+    check('成员照片目录中的符号链接不能越权读其他成员目录', linked.status === 403 && linked.json.code === 'SYMLINK_ESCAPE', `${linked.status} ${linked.json?.code}`);
+    await fsp.rm(linkPath, { recursive: true, force: true });
   }
 
   /* ─────── 4. 缩略图 / 原图：流式直出 ─────── */
@@ -559,9 +560,9 @@ async function main() {
     const s = await api(B, dad.token, '/api/v1/photos/search?text=旅&limit=50&offset=0');
     check('搜索 200 且只回自己权限内的媒体', s.status === 200 && s.json.count === 3, `${s.status} count=${s.json?.count}`);
     const st = await ENGINE.state();
-    check('DTO 带上了目录范围', st.lastSearch?.directory === '/爸爸', JSON.stringify(st.lastSearch?.directory));
-    check('DTO 按日期倒序（时间线要的是最近的先出现）', st.lastSearch?.sorting?.order === 'DESC', JSON.stringify(st.lastSearch?.sorting));
-    check('DTO 带上了关键词', st.lastSearch?.searchText === '旅', String(st.lastSearch?.searchText));
+    check('DTO 带上了目录范围', st.lastSearch?.list?.[0]?.value === '爸爸/*', JSON.stringify(st.lastSearch?.directory));
+    check('搜索使用实际 AND 查询类型', st.lastSearch?.type === 1, JSON.stringify(st.lastSearch?.sorting));
+    check('DTO 带上了关键词', st.lastSearch?.list?.some(q => q.type === 100 && q.value === '旅'), String(st.lastSearch?.searchText));
     const a = await api(B, dad.token, '/api/v1/photos/autocomplete?text=假');
     check('联想可用', a.status === 200 && a.json.terms.includes('假日'), JSON.stringify(a.json));
     const aOut = await api(B, dad.token, '/api/v1/photos/autocomplete?text=');
@@ -569,7 +570,7 @@ async function main() {
   }
 
   /* ─────── 7. 懒建号 + 并发去重 + CSRF ─────── */
-  section('7. 成员懒建号（含并发去重）与 CSRF');
+  section('7. 成员懒建号（含并发去重）与签名 Cookie');
   {
     // 用一个新成员来测「并发首屏」：它的引擎会话还从来没建立过。
     // 拿已经缓存了会话的成员去测，delta 恒为 0 —— 看着通过，其实什么都没验到。
@@ -585,7 +586,7 @@ async function main() {
     const after = await ENGINE.state();
     const logins = after.logins.filter((n) => n === uid).length;
     check('并发只登录一次（会话建立也做了去重）', logins === 1, `delta=${logins}`);
-    check('全程带着 CSRF-Token（引擎侧一次都没拒）', after.csrfMissing === 0, `csrfMissing=${after.csrfMissing}`);
+    check('全程带着签名 Cookie（引擎侧一次都没拒）', after.signatureMissing === 0, `signatureMissing=${after.signatureMissing}`);
 
     // 「家庭」这个内置成员在引擎接入前就存在，库里没有凭据 → 第一次访问时懒建
     const famTok = await api(B, B.root, '/api/v1/tokens', { method: 'POST', body: { name: '家庭平板', userId: FAMILY_ID } });

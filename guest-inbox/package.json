@@ -1,0 +1,13 @@
+{
+  "name": "nas-app-guest-inbox",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "nas_app unified backend guest inbox domain module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test --test-isolation=none test/*.test.mjs",
+    "check": "node --check server.mjs && node --check public/app.js && node --check public/upload-manager.js && node --check public/sha256.js && node --check public/icons.js && node --check public/themes.js"
+  },
+  "license": "MIT"
+}

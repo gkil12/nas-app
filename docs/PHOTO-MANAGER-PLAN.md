@@ -258,12 +258,12 @@ services:
       - /volume1/docker/pigallery2/config:/app/data/config:rw
       - /volume1/docker/pigallery2/db:/app/data/db:rw
       - /volume1/docker/pigallery2/tmp:/app/data/tmp:rw
-      - /volume2/chunchu:/app/data/images:ro   # ★ 我们的唯一根，只读
+      - /volume2/nas-data:/app/data/images:ro   # ★ 我们的唯一根，只读
     environment:
       NODE_ENV: production
 ```
 
-> **群晖坑（社区实证）**：`user: "1026:100"` 时必须**显式授予该 uid 对照片目录的读权限**
+> **群晖坑（社区实证）**：`user: "<UID>:<GID>"` 时必须**显式授予该 uid 对照片目录的读权限**
 > （用户组的组权限不够）；另外 `tmp` 目录会累积缩略图与转码产物，**占 NAS 空间**，纳入容量监控。
 
 ### 4.2 成员 → 引擎账号 + 路径权限（自动，本轮已定）★

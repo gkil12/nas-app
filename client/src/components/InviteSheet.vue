@@ -42,6 +42,7 @@ const members = ref<NasUser[]>([]);
 const picked = ref('');
 const made = ref<InviteCreateResponse | null>(null);
 const qr = ref('');
+const invitation = ref('');
 const busy = ref(false);
 const error = ref('');
 const copied = ref(false);
@@ -63,9 +64,6 @@ const remainLabel = computed(() => {
   const m = Math.floor(s / 60);
   return m >= 60 ? `还剩 ${Math.floor(m / 60)} 小时 ${m % 60} 分钟` : `还剩 ${m} 分钟`;
 });
-
-/** 二维码里的地址必须是**当前真正连着的那个** —— profile 里可能存着上一个地址 */
-const lanUrl = computed(() => connection.activeUrl || '');
 
 function stopTick(): void {
   if (timer) {
@@ -102,7 +100,7 @@ function errText(e: unknown): string {
 }
 
 async function loadMembers(): Promise<void> {
-  const c = connection.client;
+  const c = session.authClient;
   if (!c || props.userId) return;
   try {
     const r = await c.listUsers();
@@ -120,7 +118,7 @@ async function loadMembers(): Promise<void> {
  * 不是为了权限（服务端已经拦了），而是为了不让副模式在控制台里留一堆 403。
  */
 async function loadRows(): Promise<void> {
-  const c = connection.client;
+  const c = session.authClient;
   if (!c || !session.isAdmin) {
     rows.value = [];
     return;
@@ -134,7 +132,8 @@ async function loadRows(): Promise<void> {
 }
 
 async function generate(): Promise<void> {
-  const c = connection.client;
+  if (busy.value) return;
+  const c = session.authClient;
   if (!c) {
     error.value = '还没连上 NAS，先连接再邀请。';
     return;
@@ -144,7 +143,8 @@ async function generate(): Promise<void> {
     error.value = '先选一位成员，再生成邀请码。';
     return;
   }
-  if (!lanUrl.value) {
+  const addresses = connection.inviteAddresses();
+  if (!addresses) {
     error.value = '当前没有可用的连接地址，先连一次再来邀请。';
     return;
   }
@@ -153,16 +153,12 @@ async function generate(): Promise<void> {
   try {
     const r = await c.createInvite(uid, { scope: 'full' });
     made.value = r;
-    qr.value = makeQr(
-      encodeInvitePayload({
-        lanUrl: lanUrl.value,
-        wanUrl: '',
-        code: r.rawCode,
-        member: r.memberName,
-      }),
-    );
+    invitation.value = encodeInvitePayload({ ...addresses, code: r.rawCode, member: r.memberName });
+    copied.value = false;
     remain.value = r.ttlMs;
     startTick();
+    qr.value = '';
+    qr.value = makeQr(invitation.value);
     await loadRows();
   } catch (e) {
     error.value = errText(e);
@@ -172,7 +168,7 @@ async function generate(): Promise<void> {
 }
 
 async function revoke(row: InviteRow): Promise<void> {
-  const c = connection.client;
+  const c = session.authClient;
   if (!c) return;
   try {
     await c.revokeInvite(row.id);
@@ -190,10 +186,9 @@ async function revoke(row: InviteRow): Promise<void> {
 }
 
 function copyCode(): void {
-  const code = made.value?.code ?? '';
-  if (!code) return;
+  if (!made.value || !invitation.value) return;
   uni.setClipboardData({
-    data: code,
+    data: invitation.value,
     success: () => {
       copied.value = true;
       setTimeout(() => (copied.value = false), 1800);
@@ -254,13 +249,13 @@ onUnmounted(stopTick);
 
       <!-- 出了码 -->
       <template v-else-if="made">
-        <view class="qrwrap">
+        <view v-if="qr" class="qrwrap">
           <image class="qrimg" :src="qr" mode="aspectFit" />
         </view>
 
         <view class="codebox" @tap="copyCode">
           <text class="code">{{ groupInviteCode(made.rawCode) }}</text>
-          <text class="copytag">{{ copied ? '已复制' : '点一下复制' }}</text>
+          <text class="copytag">{{ copied ? '已复制' : '复制邀请' }}</text>
         </view>
 
         <view class="rowline">
@@ -269,9 +264,9 @@ onUnmounted(stopTick);
         </view>
 
         <view class="note">
-          让家人在他的手机上下载 App，打开后点「扫一扫连接」扫这个码；扫不了就在那里手动填上面这串码。
+          家人可扫码或在连接页粘贴完整邀请。邀请包含你已配置的内网和公网地址，加入后会自动选线。
           <text class="blk">这个码<text class="hl">只能用一次</text>，过期自动失效。</text>
-          <text class="blk">重新生成会让刚才那把立刻作废。</text>
+          <text class="blk">请只把邀请发给这位家人。</text>
         </view>
       </template>
 
