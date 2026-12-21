@@ -70,6 +70,22 @@ function formatBytes(bytes) {
   return `${bytes} B`;
 }
 
+const AUTO_ORGANIZE_GROUPS = [
+  { folder: '照片', exts: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tiff', 'tif', 'avif', 'svg'] },
+  { folder: '视频', exts: ['mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm', 'wmv', 'flv', '3gp', 'mts', 'ts'] },
+  { folder: '音频', exts: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma', 'opus'] },
+  { folder: '文档', exts: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'rtf', 'odt', 'ods', 'odp'] },
+  { folder: '压缩包', exts: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz'] },
+];
+
+/** 自动整理：按扩展名归入 照片/视频/音频/文档/压缩包/其他，保留访客上传的子目录。 */
+function autoOrganizeDir(collection, relativePath) {
+  if (!collection.autoOrganize) return '';
+  const ext = path.posix.extname(relativePath).slice(1).toLowerCase();
+  const group = AUTO_ORGANIZE_GROUPS.find((item) => item.exts.includes(ext));
+  return group ? group.folder : '其他';
+}
+
 /** 公开合集：严格只暴露前端契约列出的字段，绝不包含 storagePath/统计。 */
 function publicCollection(collection) {
   return {
@@ -102,6 +118,8 @@ function adminCollection(collection, store) {
     archivePath: collection.archivePath || null,
     archiveTemplate: collection.archiveTemplate || '',
     archiveEnabled: Boolean(store.archiveRootReal),
+    autoOrganize: Boolean(collection.autoOrganize),
+    retentionDays: Number(collection.retentionDays || 0),
     createdAt: collection.createdAt,
     fileCount: usage.fileCount,
     totalBytes: usage.completeBytes,
@@ -125,6 +143,7 @@ function serializeUpload(upload) {
   };
   if (upload.completedAt) result.completedAt = upload.completedAt;
   if (upload.storedName) result.storedName = upload.storedName;
+  if (upload.storedPath) result.storedPath = upload.storedPath;
   return result;
 }
 
@@ -139,6 +158,7 @@ function adminFile(upload) {
     completedAt: upload.completedAt || null,
     // 同名冲突时实际落盘名；未完成/旧数据可能没有，保持可选字段。
     ...(upload.storedName ? { storedName: upload.storedName } : {}),
+    ...(upload.storedPath ? { storedPath: upload.storedPath } : {}),
     // 已整理移出的文件带归档位置，前端据此显示状态与真实路径。
     ...(upload.archivedAt ? { archivedAt: upload.archivedAt, archivedPath: upload.archivedPath } : {}),
   };
@@ -255,6 +275,9 @@ function parseNewCollection(body) {
   if (body.allowFolders !== undefined && typeof body.allowFolders !== 'boolean') {
     throw unprocessable('INVALID_FIELD', 'allowFolders 必须是布尔值');
   }
+  if (body.autoOrganize !== undefined && typeof body.autoOrganize !== 'boolean') {
+    throw unprocessable('INVALID_FIELD', 'autoOrganize 必须是布尔值');
+  }
   return {
     title,
     subtitle,
@@ -268,6 +291,8 @@ function parseNewCollection(body) {
     archiveTemplate: parseArchiveTemplate(body.archiveTemplate),
     acceptedExtensions: normalizeExtensions(body.acceptedExtensions),
     allowFolders: body.allowFolders !== false,
+    autoOrganize: body.autoOrganize === true,
+    retentionDays: body.retentionDays === undefined ? 0 : parseRetentionDays(body.retentionDays),
     expiresAt: has(body, 'expiresAt') ? parseExpiresAt(body.expiresAt) : null,
   };
 }
@@ -287,6 +312,13 @@ function parseArchiveTemplate(value) {
 function parseMaxFiles(value = DEFAULT_MAX_FILES) {
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_FILES) {
     throw unprocessable('INVALID_FIELD', '文件数量上限必须为 1-100000 的整数');
+  }
+  return value;
+}
+
+function parseRetentionDays(value) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 3650) {
+    throw unprocessable('INVALID_FIELD', '保留天数必须是 0-3650 的整数（0 表示永久保留）');
   }
   return value;
 }
@@ -320,6 +352,13 @@ function parseCollectionPatch(body) {
     }
     changes.allowFolders = body.allowFolders;
   }
+  if (has(body, 'autoOrganize')) {
+    if (typeof body.autoOrganize !== 'boolean') {
+      throw unprocessable('INVALID_FIELD', 'autoOrganize 必须是布尔值');
+    }
+    changes.autoOrganize = body.autoOrganize;
+  }
+  if (has(body, 'retentionDays')) changes.retentionDays = parseRetentionDays(body.retentionDays);
   if (has(body, 'expiresAt')) changes.expiresAt = parseExpiresAt(body.expiresAt);
   if (has(body, 'status')) {
     if (body.status !== 'open' && body.status !== 'closed') {
@@ -683,9 +722,11 @@ export function createHandler({ config, store, log, rateLimiter, locks, stateLoc
         payload = { upload: serializeUpload(upload) };
       } else {
         const segments = upload.relativePath.split('/');
+        const autoDir = autoOrganizeDir(collection, upload.relativePath);
+        const storedSegments = [...(autoDir ? [autoDir] : []), ...segments.slice(0, -1)];
         const directorySegments = [
           ...storageSegments(collection.storagePath),
-          ...segments.slice(0, -1),
+          ...storedSegments,
         ];
         const destDir = await ensureSafeDirectory(store.uploadRootReal, directorySegments);
         const partPath = store.partPath(upload.id);
@@ -741,6 +782,7 @@ export function createHandler({ config, store, log, rateLimiter, locks, stateLoc
             upload.offset = upload.size;
             upload.completedAt = nowIso();
             upload.storedName = storedName;
+            upload.storedPath = [...storedSegments, storedName].join('/');
             upload.finalizing = null;
             upload.updatedAt = nowIso();
             await store.persist();

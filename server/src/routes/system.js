@@ -5,6 +5,7 @@ import { files, uploads, targets, trash, audit } from '../db.js';
 import { requireRoot, ownerOf } from '../auth.js';
 import { TYPE_ORDER, classifyExtension } from '../filetype.js';
 import { buildAccessInfo } from '../link-layer.js';
+import { renderMetrics } from '../metrics.js';
 
 export const VERSION = '0.2.0';
 
@@ -180,7 +181,25 @@ export function register(router) {
   router.add('GET', '/api/v1/audit', async (req, res, p, ctx) => {
     requireRoot(ctx);
     const limit = Math.min(Math.max(Number(ctx.query.get('limit')) || 100, 1), 500);
-    const rows = audit.recent(limit).map((a) => ({
+    const offset = Math.max(0, Math.floor(Number(ctx.query.get('offset')) || 0));
+    const parseTime = (name) => {
+      const raw = ctx.query.get(name);
+      if (raw === null || raw === '') return null;
+      const ms = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
+      if (!Number.isFinite(ms) || ms < 0) {
+        throw new HttpError(400, `${name} 必须是毫秒时间戳或 ISO 时间`, 'BAD_TIME');
+      }
+      return ms;
+    };
+    const found = audit.query({
+      action: ctx.query.get('action') || null,
+      actor: ctx.query.get('actor') || null,
+      since: parseTime('from'),
+      until: parseTime('to'),
+      limit,
+      offset,
+    });
+    const rows = found.rows.map((a) => ({
       at: a.at,
       actor: a.actor,
       action: a.action,
@@ -188,6 +207,44 @@ export function register(router) {
       ip: a.ip,
       detail: a.detail,
     }));
-    json(res, 200, { count: rows.length, items: rows });
+    json(res, 200, { count: rows.length, total: found.total, items: rows });
   });
+
+  /**
+   * Prometheus 抓取端点（同时在根路径 /metrics，方便默认 scrape_config）。
+   * 仅 root 可读：指标里有文件数量、磁盘余量和请求量，不该让任意设备令牌看到。
+   * 输出是 Prometheus 文本 exposition v0.0.4，不是 JSON。
+   */
+  async function handleMetrics(req, res, p, ctx) {
+    requireRoot(ctx);
+    const f = files.stats(null);
+    const up = uploads.stats(null);
+    const space = config.roots.length ? await volumeSpace(config.roots[0].disk) : { total: null, free: null, used: null };
+    const sizes = await Promise.all(
+      ['', '-wal', '-shm'].map((sfx) => fsp.stat(config.dbFile + sfx).then((s) => s.size).catch(() => 0)),
+    );
+    const body = renderMetrics({
+      version: VERSION,
+      filesTotal: f.count,
+      filesBytes: f.bytes,
+      uploadsOpen: up.count,
+      uploadTmpBytes: uploads.tmpBytes(),
+      trashEntries: trash.count(),
+      trashBytes: trash.totalBytes(),
+      auditEntries: audit.count(),
+      dbSizeBytes: sizes.reduce((a, b) => a + b, 0),
+      diskUsedBytes: space.used,
+      diskFreeBytes: space.free,
+      diskTotalBytes: space.total,
+    });
+    const buf = Buffer.from(body);
+    res.writeHead(200, {
+      'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+      'content-length': buf.length,
+      'cache-control': 'no-store',
+    });
+    res.end(buf);
+  }
+  router.add('GET', '/metrics', handleMetrics);
+  router.add('GET', '/api/v1/metrics', handleMetrics);
 }

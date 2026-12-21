@@ -25,13 +25,14 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(ROOT, "server")
+GUEST_INBOX = os.path.join(ROOT, "guest-inbox")
 DEPLOY = os.path.join(ROOT, "deploy")
 OUT = os.path.join(DEPLOY, "nas_app.zip")
 
 # 必须存在的顶层文件。config.example.json 是 Dockerfile 明确 COPY 的，
 # 少了它 build 会失败。
 TOP_LEVEL = [
-    "Dockerfile",
+    "Dockerfile.nas",
     "docker-compose.yml",
     "package.json",
     "config.example.json",
@@ -49,7 +50,9 @@ def main() -> int:
         if not os.path.isfile(p):
             print("缺文件: %s" % p, file=sys.stderr)
             return 1
-        entries.append((p, "nas_app/" + name))
+        # NAS 包是扁平上下文（src/ 直接在 nas_app 根），必须用 Dockerfile.nas；
+        # 仓库根的 Dockerfile 以仓库根为上下文，放进 nas_app/ 会因 COPY server/... 找不到文件。
+        entries.append((p, "nas_app/" + ("Dockerfile" if name == "Dockerfile.nas" else name)))
 
     src = os.path.join(SERVER, "src")
     if not os.path.isdir(src):
@@ -61,6 +64,22 @@ def main() -> int:
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, SERVER).replace("\\", "/")
             entries.append((full, "nas_app/" + rel))
+
+    # server/src/guest-inbox.js 会 import ../../guest-inbox/server.mjs；Dockerfile 也 COPY 这三个目录。
+    # 漏掉它们时镜像能构建、但启动即 ERR_MODULE_NOT_FOUND，所以和 src 一样按目录全收（不含 test）。
+    for name in ("server.mjs",):
+        full = os.path.join(GUEST_INBOX, name)
+        if not os.path.isfile(full):
+            print("缺文件: %s" % full, file=sys.stderr)
+            return 1
+        entries.append((full, "nas_app/guest-inbox/" + name))
+    for sub in ("lib", "public"):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(GUEST_INBOX, sub)):
+            dirnames.sort()
+            for fn in sorted(filenames):
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, GUEST_INBOX).replace("\\", "/")
+                entries.append((full, "nas_app/guest-inbox/" + rel))
 
     for full, arc in EXTRA:
         if not os.path.isfile(full):

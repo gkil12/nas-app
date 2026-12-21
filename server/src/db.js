@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS trash (
   purge_at    INTEGER NOT NULL,
   owner_id    TEXT    NOT NULL DEFAULT 'family'  -- 删除前归属谁，恢复/清空按它隔离
 );
+CREATE INDEX IF NOT EXISTS idx_files_owner_time ON files(owner_id, uploaded_at);
+CREATE INDEX IF NOT EXISTS idx_files_owner_size ON files(owner_id, size);
+CREATE INDEX IF NOT EXISTS idx_files_device ON files(device_id);
+CREATE INDEX IF NOT EXISTS idx_trash_purge ON trash(purge_at);
+CREATE INDEX IF NOT EXISTS idx_trash_owner ON trash(owner_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_trash_owner_size ON trash(owner_id, size);
 
 -- 客户端自报的设备（用于「单设备占用排行」等统计）。
 -- id 由客户端生成并持久化，同一台手机重装前保持不变；它**不是**凭据。
@@ -232,6 +238,10 @@ ensureColumn('users', 'dirs', `TEXT NOT NULL DEFAULT '[""]'`);
 ensureColumn('users', 'engine_user', 'TEXT');
 ensureColumn('users', 'engine_password', 'TEXT');
 
+// ⑤ 成员配额（字节）。NULL = 不单独限量，沿用全局 NAS_QUOTA（或全局不限）。
+//    只影响该成员自己的归档 + 分片暂存 + 回收站；全局配额仍然对所有人生效。
+ensureColumn('users', 'quota_bytes', 'INTEGER');
+
 // 内置默认成员。INSERT 幂等：表里已经有「family」就不动（升级多次也安全）
 {
   const exists = raw.prepare('SELECT id FROM users WHERE id = ?').get(DEFAULT_USER_ID);
@@ -324,6 +334,15 @@ function fileFilterClauses(filter) {
   if (filter.device) {
     clauses.push(`device_id = ?`);
     args.push(filter.device);
+  }
+  // 拍摄时间范围：老文件可能没有 taken_at，退回 mtime、uploaded_at，避免整类照片搜不到。
+  if (filter.from != null) {
+    clauses.push(`COALESCE(taken_at, mtime, uploaded_at) >= ?`);
+    args.push(filter.from);
+  }
+  if (filter.to != null) {
+    clauses.push(`COALESCE(taken_at, mtime, uploaded_at) <= ?`);
+    args.push(filter.to);
   }
   if (filter.owner != null) {
     clauses.push(`owner_id = ?`);
@@ -545,6 +564,35 @@ export const files = {
   },
 };
 
+/**
+ * 配额的「已占用字节数」：归档 files + 上传分片 chunks + 回收站 trash。
+ *
+ * 以前是 3 个独立 SELECT（成员配额还是 3 项各自的 owner 版本，外加 join）再加一遍，
+ * 每次 init/complete 都要打 3~6 条 SQL。这里合成一条聚合语句，所有扫描一次做完：
+ *   - owner == null → 全局配额（不过滤，全量）；
+ *   - owner 给值 → 成员配额（只算该成员的 files / uploads / trash）；
+ *   - excludeUploadId → complete 阶段排除当前任务自己的分片，避免同一份字节算两遍。
+ * 该函数只读，不改变原先 quotaGap/memberQuotaGap 的语义（它们仍各自判断阈值）。
+ */
+export function quotaUsage(owner = null, excludeUploadId = null) {
+  const args = [];
+  const fileWhere = owner == null ? '' : ' WHERE owner_id = ?';
+  if (owner != null) args.push(owner);
+  const chunkConds = [];
+  if (owner != null) { chunkConds.push('u.owner_id = ?'); args.push(owner); }
+  if (excludeUploadId != null) { chunkConds.push('c.upload_id <> ?'); args.push(excludeUploadId); }
+  const chunkWhere = chunkConds.length ? ` WHERE ${chunkConds.join(' AND ')}` : '';
+  if (owner != null) args.push(owner);
+  const row = get(
+    `SELECT
+       COALESCE((SELECT SUM(size) FROM files${fileWhere}), 0)
+     + COALESCE((SELECT SUM(c.size) FROM chunks c JOIN uploads u ON u.id = c.upload_id${chunkWhere}), 0)
+     + COALESCE((SELECT SUM(size) FROM trash${fileWhere}), 0) AS bytes`,
+    ...args,
+  );
+  return Number(row?.bytes ?? 0);
+}
+
 /* ---------------- uploads ---------------- */
 
 export const uploads = {
@@ -573,6 +621,7 @@ export const uploads = {
   addChunk: (id, idx, size) =>
     run('INSERT OR REPLACE INTO chunks (upload_id, idx, size, at) VALUES (?, ?, ?, ?)', id, idx, size, now()),
   chunkIndexes: (id) => all('SELECT idx FROM chunks WHERE upload_id = ? ORDER BY idx', id).map((r) => r.idx),
+  chunkCount: (id) => get('SELECT COUNT(*) AS n FROM chunks WHERE upload_id = ?', id)?.n ?? 0,
   receivedBytes: (id) => get('SELECT COALESCE(SUM(size),0) AS bytes FROM chunks WHERE upload_id = ?', id)?.bytes ?? 0,
   clearChunks: (id) => run('DELETE FROM chunks WHERE upload_id = ?', id),
   listStale: (before) => all("SELECT * FROM uploads WHERE status = 'open' AND updated_at < ?", before),
@@ -587,6 +636,16 @@ export const uploads = {
     excludeId
       ? get('SELECT COALESCE(SUM(size),0) AS bytes FROM chunks WHERE upload_id <> ?', excludeId)?.bytes ?? 0
       : get('SELECT COALESCE(SUM(size),0) AS bytes FROM chunks')?.bytes ?? 0,
+  /** 某位成员的未完成任务已收字节（成员配额用；全局配额仍用 tmpBytes）。 */
+  tmpBytesByOwner: (owner, excludeId = null) => {
+    const tail = excludeId ? ' AND c.upload_id <> ?' : '';
+    const args = excludeId ? [owner, excludeId] : [owner];
+    return get(
+      `SELECT COALESCE(SUM(c.size),0) AS bytes FROM chunks c JOIN uploads u ON u.id = c.upload_id
+       WHERE u.owner_id = ?${tail}`,
+      ...args,
+    )?.bytes ?? 0;
+  },
 };
 
 /* ---------------- trash / devices / settings ---------------- */
@@ -607,6 +666,11 @@ export const trash = {
     return all(`SELECT * FROM trash${o.sql ? ` WHERE ${o.sql}` : ''} ORDER BY deleted_at DESC`, ...o.args);
   },
   totalBytes: () => get('SELECT COALESCE(SUM(size),0) AS bytes FROM trash')?.bytes ?? 0,
+  count: () => get('SELECT COUNT(*) AS n FROM trash')?.n ?? 0,
+  bytesOf: (owner) => {
+    const o = ownerWhere(owner);
+    return get(`SELECT COALESCE(SUM(size),0) AS bytes FROM trash${o.sql ? ` WHERE ${o.sql}` : ''}`, ...o.args)?.bytes ?? 0;
+  },
 };
 
 export const devices = {
@@ -651,8 +715,8 @@ export const tokens = {
     run('UPDATE device_tokens SET token_hash = ?, token_prefix = ?, revoked_at = NULL WHERE id = ?', hash, prefix, id),
   revoke: (id) => run('UPDATE device_tokens SET revoked_at = ? WHERE id = ?', now(), id),
   remove: (id) => run('DELETE FROM device_tokens WHERE id = ?', id),
-  touch: (id, ip) =>
-    run('UPDATE device_tokens SET last_seen_at = ?, last_ip = ?, use_count = use_count + 1 WHERE id = ?', now(), ip ?? null, id),
+  touch: (id, ip, count = 1) =>
+    run('UPDATE device_tokens SET last_seen_at = ?, last_ip = ?, use_count = use_count + ? WHERE id = ?', now(), ip ?? null, count, id),
   /**
    * 收掉已过期的会话。
    *
@@ -697,6 +761,9 @@ export const users = {
   remove: (id) => run('DELETE FROM users WHERE id = ?', id),
   dirsOf: (id) => parseDirs(get('SELECT dirs FROM users WHERE id = ?', id)?.dirs),
   setDirs: (id, dirs) => run('UPDATE users SET dirs = ? WHERE id = ?', JSON.stringify(dirs), id),
+  /** 成员配额：NULL 表示未单独设限（不拦）；数值单位为字节。 */
+  quotaOf: (id) => get('SELECT quota_bytes AS quota FROM users WHERE id = ?', id)?.quota ?? null,
+  setQuota: (id, bytes) => run('UPDATE users SET quota_bytes = ? WHERE id = ?', bytes, id),
 
   /**
    * 引擎账号凭据。`null` = 还没建号（老成员、或引擎刚接入时「家庭」这个内置成员）。
@@ -785,4 +852,22 @@ export const audit = {
       a.at ?? now(), a.actor ?? null, a.action, a.target ?? null, a.ip ?? null, a.detail ?? null,
     ),
   recent: (limit = 100) => all('SELECT * FROM audit ORDER BY at DESC LIMIT ?', limit),
+  count: () => get('SELECT COUNT(*) AS n FROM audit')?.n ?? 0,
+  /**
+   * 带筛选的审计查询。action / actor 精确匹配（界面上的下拉框值，不做模糊搜索，
+   * 避免 LIKE 的 % _ 被当成通配符）；since / until 是毫秒时间戳，闭区间。
+   * 返回 total（筛选后总数）与 rows（当前页）。
+   */
+  query: ({ action = null, actor = null, since = null, until = null, limit = 100, offset = 0 } = {}) => {
+    const where = [];
+    const args = [];
+    if (action) { where.push('action = ?'); args.push(action); }
+    if (actor) { where.push('actor = ?'); args.push(actor); }
+    if (since !== null) { where.push('at >= ?'); args.push(since); }
+    if (until !== null) { where.push('at <= ?'); args.push(until); }
+    const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+    const total = get(`SELECT COUNT(*) AS n FROM audit${clause}`, ...args)?.n ?? 0;
+    const rows = all(`SELECT * FROM audit${clause} ORDER BY at DESC LIMIT ? OFFSET ?`, ...args, limit, offset);
+    return { total, rows };
+  },
 };

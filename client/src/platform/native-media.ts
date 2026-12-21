@@ -1,4 +1,4 @@
-﻿import {
+import {
   type MediaEntry,
   type RawMediaEntry,
   normalizeMedia,
@@ -16,74 +16,100 @@ import { androidThumbnail, type ThumbnailBytes } from './thumbnail';
 import { localThumbnail } from './local-thumbnail';
 
 /**
- * 鍘熺敓鐩稿唽鏋氫妇锛堣竟鐣岃〃绗?1 椤癸級銆? *
- * ## 涓轰粈涔堟槸杩欎釜缁撴瀯
+ * 原生相册枚举（边界表第 1 项）。
  *
- * `plus.android` / `plus.ios` 鑳藉弽灏勮皟鐢ㄧ郴缁?API锛屾墍浠ャ€岄亶鍘嗙浉鍐屻€?*涓嶉渶瑕?*
- * 鑷繁鍐欏師鐢熸彃浠?鈥斺€?浣嗗弽灏勪唬鐮佸彧鑳藉湪鐪熸満涓婅窇锛屽姙鍏閲屼竴琛岄兘楠岃瘉涓嶄簡銆? *
- * 浜庢槸杩欓噷鎶娿€岃兘楠岃瘉鐨勩€嶅拰銆屼笉鑳介獙璇佺殑銆嶅交搴曞垎寮€锛? *
- *   鈹屸攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? *   鈹?MediaScanner  鍒嗛〉路杩囨护路鎺掑簭路閰嶅  鈹? 鈫?绾€昏緫锛孨ode 閲屽叏娴嬭繃
- *   鈹溾攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? *   鈹?NativeMediaBridge  鎺ュ彛          鈹? 鈫?浼犺繘浼犲嚭閮芥槸鏅€氭暟鎹? *   鈹溾攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? *   鈹?Android/iOS 鍙嶅皠瀹炵幇             鈹? 鈫?鍙兘鍦ㄧ湡鏈轰笂楠? *   鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? *
- * 妗ヤ箣涓婄殑涓€鍒囬兘鑳界敤鍋囨ˉ鍗曟祴锛堣 test/run.ts 閲岀殑 FakeMediaBridge锛夈€? * 鐪熸満涓婂嚭闂锛岄棶棰樹竴瀹氬湪妗ラ噷 鈥斺€?鎺掓煡鑼冨洿浠庛€屾暣涓浉鍐屽浠芥ā鍧椼€? * 缂╁埌銆屼袱涓枃浠堕噷閭ｅ嚑涓?java/objc 璋冪敤銆嶃€? *
- * ## 璇诲彇鑰屼笉鏄鍒? *
- * 妗ュ彧璐熻矗銆屾灇涓俱€嶅拰銆屾寜鍋忕Щ璇诲瓧鑺傘€嶃€?*涓嶆妸鐩稿唽鎷疯繘涓存椂鐩綍鍐嶄笂浼?* 鈥斺€? * 閭ｄ細鍦ㄦ墜鏈轰笂鍑┖澶氬崰涓€浠戒笌鐩稿唽绛夊ぇ鐨勭┖闂达紝鑰岀敤鎴疯杩欎釜 App 鐨勫姩鏈? * 鎭版伆鏄墜鏈虹┖闂翠笉澶熴€? */
+ * ## 为什么是这个结构
+ *
+ * `plus.android` / `plus.ios` 能反射调用系统 API，所以「遍历相册」**不需要**
+ * 自己写原生插件 —— 但反射代码只能在真机上跑，办公室里一行都验证不了。
+ *
+ * 于是这里把「能验证的」和「不能验证的」彻底分开：
+ *
+ *   ┌──────────────────────────────┐
+ *   │ MediaScanner  分页·过滤·排序·配对  │  ← 纯逻辑，Node 里全测过
+ *   ├──────────────────────────────┤
+ *   │ NativeMediaBridge  接口          │  ← 传进传出都是普通数据
+ *   ├──────────────────────────────┤
+ *   │ Android/iOS 反射实现             │  ← 只能在真机上验
+ *   └──────────────────────────────┘
+ *
+ * 桥之上的一切都能用假桥单测（见 test/run.ts 里的 FakeMediaBridge）。
+ * 真机上出问题，问题一定在桥里 —— 排查范围从「整个相册备份模块」
+ * 缩到「两个文件里那几个 java/objc 调用」。
+ *
+ * ## 读取而不是复制
+ *
+ * 桥只负责「枚举」和「按偏移读字节」。**不把相册拷进临时目录再上传** ——
+ * 那会在手机上凭空多占一份与相册等大的空间，而用户装这个 App 的动机
+ * 恰恰是手机空间不够。
+ */
 
-/** 鐩稿唽锛堢郴缁熺浉鍐屾槸"妗?锛孉ndroid 鐢?BUCKET_ID锛宨OS 鐢?PHAssetCollection锛?*/
+/** 相册（系统相册是"桶"，Android 用 BUCKET_ID，iOS 用 PHAssetCollection） */
 export interface NativeAlbum {
   id: string;
   name: string;
   count: number;
-  /** iOS 鐨勬櫤鑳界浉鍐岋紙濡?鏈€杩戦」鐩?锛変笉鏄湡瀹為泦鍚堬紝钀界偣瑙勫垯閲岃鍖哄埆瀵瑰緟 */
+  /** iOS 的智能相册（如"最近项目"）不是真实集合，落点规则里要区别对待 */
   isSmart?: boolean;
 }
 
 export interface BridgeCapabilities {
-  /** 鑳藉垪涓剧浉鍐?*/
+  /** 能列举相册 */
   albums: boolean;
-  /** 鑳芥寜鐩稿唽鍒嗛〉鍒椾妇璧勬簮 */
+  /** 能按相册分页列举资源 */
   assets: boolean;
-  /** 鑳芥寜鍋忕Щ璇诲瓧鑺傦紙涓嶈兘璇诲氨鍙兘鏋氫妇锛屽鍑烘椂寰楀彟鎯冲姙娉曪級 */
+  /** 能按偏移读字节（不能读就只能枚举，导出时得另想办法） */
   randomRead: boolean;
-  /** 鑳介€氳繃绯荤粺閫夋嫨鍣ㄨ鐢ㄦ埛鎺堟潈鏌愪釜鐩綍 */
+  /** 能通过系统选择器让用户授权某个目录 */
   directoryPicker: boolean;
-  /** 闈㈠悜鐢ㄦ埛鐨勮鏄庛€傝兘鍔涚己澶辨椂蹇呴』璇存竻妤氬師鍥狅紝涓嶈兘鍙槸"澶辫触" */
+  /** 面向用户的说明。能力缺失时必须说清楚原因，不能只是"失败" */
   note: string;
 }
 
 /**
- * 骞冲彴妗ャ€傚疄鐜拌€呭彧闇€瑕佷繚璇併€屼紶杩涘幓 id銆佷紶鍑烘潵鏅€氭暟鎹€嶏紝
- * 涓嶆壙鎷呬换浣曚笟鍔¤鍒?鈥斺€?杩囨护銆佹帓搴忋€侀厤瀵归兘鍦?MediaScanner 閲屻€? */
+ * 平台桥。实现者只需要保证「传进去 id、传出来普通数据」，
+ * 不承担任何业务规则 —— 过滤、排序、配对都在 MediaScanner 里。
+ */
 export interface NativeMediaBridge {
   readonly platform: 'android' | 'ios' | 'unsupported';
   capabilities(): BridgeCapabilities;
-  /** 棣栨璋冪敤鏃舵墠鐢宠鏉冮檺骞跺垵濮嬪寲锛岄伩鍏?App 涓€鍚姩灏卞脊鏉冮檺妗?*/
+  /** 首次调用时才申请权限并初始化，避免 App 一启动就弹权限框 */
   ensurePermission(): Promise<boolean>;
   imageAccess?(): 'full' | 'limited' | 'denied';
   listAlbums(): Promise<NativeAlbum[]>;
-  /** 浠呯敤浜庢湰鏈烘墜鍔ㄩ€夋嫨锛屼笉鑳藉姞鍏?listAlbums锛屽惁鍒欎細褰卞搷鑷姩鎵弿銆?*/
+  /** 仅用于本机手动选择，不能加入 listAlbums，否则会影响自动扫描。 */
   listImagePage?(offset: number, limit: number, cancelled?: () => boolean, onPreview?: ImagePreview): Promise<ImagePage>;
-  /** 鍒嗛〉鍒椾妇銆傜郴缁熶竴娆＄粰鍑犱竾鏉′細鎶?WebView 鎾戞锛屽繀椤诲垎椤?*/
+  /** 分页列举。系统一次给几万条会把 WebView 撑死，必须分页 */
   listAssets(albumId: string, offset: number, limit: number): Promise<RawMediaEntry[]>;
-  /** 鎸夊亸绉昏瀛楄妭銆傝繑鍥炵殑鏁扮粍闀垮害蹇呴』绛変簬 length */
+  /** 按偏移读字节。返回的数组长度必须等于 length */
   readAsset(assetId: string, offset: number, length: number): Promise<Uint8Array>;
-  /** 璧勬簮澶у皬銆傜敤 dateTaken 绛夊厓鏁版嵁鎷夸笉鍒版椂鍗曠嫭闂?*/
+  /** 资源大小。用 dateTaken 等元数据拿不到时单独问 */
   assetSize(assetId: string): Promise<number>;
   /**
-   * 鍙栦竴寮犵缉鐣ュ浘锛堝凡缂栫爜鐨勫瓧鑺傦紝濡?JPEG锛夈€傛嬁涓嶅埌杩斿洖 null锛孶I 鐢ㄥ崰浣嶅浘鍏滃簳銆?   *
-   * 鏀惧湪妗ラ噷鑰屼笉鏄€岃鍘熷浘鍐嶅湪 JS 閲岃В鐮併€嶏細鍘熷浘鍙兘鏄嚑鍗?MB 鐨?HEIC锛?   * 鑰岀郴缁熷凡缁忕畻濂戒簡 512px 缂╃暐鍥?鈥斺€?璇诲畠姣旇鍘熷浘鐪佷袱涓暟閲忕骇銆?   */
+   * 取一张缩略图（已编码的字节，如 JPEG）。拿不到返回 null，UI 用占位图兜底。
+   *
+   * 放在桥里而不是「读原图再在 JS 里解码」：原图可能是几十 MB 的 HEIC，
+   * 而系统已经算好了 512px 缩略图 —— 读它比读原图省两个数量级。
+   */
   getThumbnail(assetId: string, maxPx: number, isVideo: boolean): Promise<ThumbnailBytes | null>;
   getThumbnailUrl?(assetId: string, maxPx: number, revision: string): Promise<string>;
   /**
-   * 鎸夋枃浠跺悕锛堝彲鍔犲ぇ灏忕害鏉燂級鍙嶆煡涓€鏉¤祫婧愩€?   *
-   * 瀛樺湪鐨勭悊鐢憋細App 绔?`chooseImage` 鍙粰涓€涓复鏃跺壇鏈紝**涓嶅甫鎵嬫満涓婄殑鍘熷鏂囦欢鍚嶃€?   * 涔熶笉甯︽媿鎽勬棩鏈?*锛坄mtime` 鏄鍒堕偅涓€鍒伙級銆傝婊¤冻銆屽悕瀛椾笌鎵嬫満涓€鑷?+ 甯︿笂鎷嶆憚鏃ユ湡銆嶏紝
-   * 鍞竴鐨勮矾灏辨槸鎷夸复鏃跺壇鏈殑鍚嶅瓧鍥炵郴缁熺储寮曢噷闂竴娆°€?   *
-   * 鏌ヤ笉鍒般€佹垨鑰呰涓嶅噯锛屼竴寰嬭繑鍥?`null` 鈥斺€?杩欐槸銆屾湁鏈€濂姐€嶇殑鑳藉姏锛屼笉鏄繀椤荤殑锛?   * 璋冪敤鏂瑰繀椤昏兘閫€鍥炰复鏃跺壇鏈€?   */
+   * 按文件名（可加大小约束）反查一条资源。
+   *
+   * 存在的理由：App 端 `chooseImage` 只给一个临时副本，**不带手机上的原始文件名、
+   * 也不带拍摄日期**（`mtime` 是复制那一刻）。要满足「名字与手机一致 + 带上拍摄日期」，
+   * 唯一的路就是拿临时副本的名字回系统索引里问一次。
+   *
+   * 查不到、或者认不准，一律返回 `null` —— 这是「有最好」的能力，不是必须的，
+   * 调用方必须能退回临时副本。
+   */
   findByName(name: string, size?: number): Promise<RawMediaEntry | null>;
-  /** 閲婃斁 native 寮曠敤锛圓ndroid 鐨?Cursor銆乮OS 鐨?Objective-C 瀵硅薄锛?*/
+  /** 释放 native 引用（Android 的 Cursor、iOS 的 Objective-C 对象） */
   release(): void;
 }
 
-// 鈥斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€?鑳藉姏鎺㈡祴 鈥斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€?
+// ———————————————————————————— 能力探测 ————————————————————————————
+
 interface PlusAndroid {
   requestPermissions?(permissions: string[], success: () => void, failure: () => void): void;
   runtimeMainActivity(): unknown;
@@ -157,33 +183,50 @@ function unsupportedBridge(note: string): NativeMediaBridge {
   };
 }
 
-// 鈥斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€?Android 路 MediaStore 鈥斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€斺€?
+// ———————————————————————————— Android · MediaStore ————————————————————————————
+
 /**
- * MediaStore 鐨勫垪銆侫ndroid 10 璧峰垎鍖哄瓨鍌紝`DATA`锛堢湡瀹炶矾寰勶級瀵圭涓夋柟搴旂敤涓嶅彲鐢紝
- * 鎵€浠ヤ笉鑳借蛋銆屾嬁鍒拌矾寰勫啀褰撴櫘閫氭枃浠惰銆嶉偅鏉¤矾 鈥斺€?蹇呴』鐢?ContentResolver銆? * 杩欎篃鏄负浠€涔堣繖涓ˉ瑕佽嚜宸卞疄鐜?`readAsset`锛岃€屼笉鑳藉鐢?plus.io銆? *
- * **鍒楀悕鍐欓敊涓嶆槸銆屽皯涓€涓瓧娈点€嶏紝鏄暣涓煡璇㈣绯荤粺鎷掔粷銆?*
- * 杩欓噷鍘熸潵鍐欑殑鏄?`size`锛岃€?MediaStore 鐨勫垪鍚嶆槸 `_size`锛堝悓涓€涓枃浠堕噷
- * `queryAssetSize` 鐢ㄧ殑灏辨槸 `_size`锛夆€斺€?`resolver.query()` 甯︿竴涓笉瀛樺湪鐨? * 鎶曞奖鍒椾細鎶?`IllegalArgumentException`锛屼簬鏄€屾壂鎻忕浉鍐屻€嶈繖鏉¤矾鏁存潯璺戜笉璧锋潵锛? * 鐣岄潰琛ㄧ幇鍗村彧鏄€岀偣浜嗕竴涓嬫病鍙嶅簲銆嶃€? *
- * 鍙﹀ `relative_path` / `group_id` / `duration` 鏄?API 29+ 鎵嶆湁鐨勫垪锛? * 鑰佺郴缁熶笂鍚屾牱浼氳鏁存潯鏌ヨ澶辫触 鈥斺€?鎵€浠ヤ笅闈㈢暀浜嗕竴浠姐€屼竴瀹氬瓨鍦ㄣ€嶇殑鏍稿績鍒楋紝
- * 鍏ㄩ噺鍒楀け璐ユ椂鐢ㄥ畠閲嶈瘯锛堝畞鍙皯鍑犱釜瀛楁锛屼篃涓嶈兘璁╂暣鏉¤矾鎵撲笉寮€锛夈€? */
+ * MediaStore 的列。Android 10 起分区存储，`DATA`（真实路径）对第三方应用不可用，
+ * 所以不能走「拿到路径再当普通文件读」那条路 —— 必须用 ContentResolver。
+ * 这也是为什么这个桥要自己实现 `readAsset`，而不能复用 plus.io。
+ *
+ * **列名写错不是「少一个字段」，是整个查询被系统拒绝。**
+ * 这里原来写的是 `size`，而 MediaStore 的列名是 `_size`（同一个文件里
+ * `queryAssetSize` 用的就是 `_size`）—— `resolver.query()` 带一个不存在的
+ * 投影列会抛 `IllegalArgumentException`，于是「扫描相册」这条路整条跑不起来，
+ * 界面表现却只是「点了一下没反应」。
+ *
+ * 另外 `relative_path` / `group_id` / `duration` 是 API 29+ 才有的列，
+ * 老系统上同样会让整条查询失败 —— 所以下面留了一份「一定存在」的核心列，
+ * 全量列失败时用它重试（宁可少几个字段，也不能让整条路打不开）。
+ */
 const ANDROID_COLUMNS = [
   '_id',
-  '_display_name', // 鐪熷悕鏄?`_display_name`锛屽啓鎴?display_name 浼氳 provider 鎷掓帀
+  '_display_name', // 真名是 `_display_name`，写成 display_name 会被 provider 拒掉
   '_size',
-  '_data', // 缁濆璺緞銆傝 RawMediaEntry.dataPath 鐨勬敞閲?  'date_added', // 绉?  'date_modified', // 绉?  'datetaken', // 姣锛屽彲鑳戒负 null銆傛敞鎰忔病鏈変笅鍒掔嚎锛氬啓 date_taken 鐩存帴琚?provider 鎷?  'mime_type',
+  '_data', // 绝对路径。见 RawMediaEntry.dataPath 的注释
+  'date_added', // 秒
+  'date_modified', // 秒
+  'datetaken', // 毫秒，可能为 null。注意没有下划线：写 date_taken 直接被 provider 拒
+  'mime_type',
   'width',
   'height',
   'duration',
   'bucket_id',
   'bucket_display_name',
   'relative_path',
-  'group_id', // 杩炴媿缁勶紝API 29+
+  'group_id', // 连拍组，API 29+
 ];
 
 /**
- * 鍒楄〃椤碉紙鍙敾鏍煎瓙锛夌敤鐨勬姇褰便€? *
- * 鐪熸満涓娿€岀偣鏈満瑕佸崱涓や笁绉掋€嶇殑涓€鍗婅处鍗曞湪杩欓噷锛歚queryAndroidRows` 姣忚涓€鍒楀氨鏄? * 涓€娆?JS鈫扟ava 杩囨ˉ锛?5 鍒?脳 120 琛?= 1800 娆″悓姝ヨ皟鐢紝鍏ㄥ帇鍦?JS 绾跨▼涓娿€? * 鏍煎瓙涓婅鐨勫彧鏄€屽摢涓€寮犮€佸澶с€佷粈涔堢被鍨嬨€佷粈涔堟椂鍊欐媿鐨勩€佹枃浠跺湪鍝€嶁€斺€? * width/height/duration/group_id/relative_path/date_modified 杩?6 鍒椾笉鍙栵紝
- * 姣忚鐪?6 娆¤繃妗ワ紙瑙?listAssets 鐨?pageProjection锛夈€? */
+ * 列表页（只画格子）用的投影。
+ *
+ * 真机上「点本机要卡两三秒」的一半账单在这里：`queryAndroidRows` 每读一列就是
+ * 一次 JS→Java 过桥，15 列 × 120 行 = 1800 次同步调用，全压在 JS 线程上。
+ * 格子上要的只是「哪一张、多大、什么类型、什么时候拍的、文件在哪」——
+ * width/height/duration/group_id/relative_path/date_modified 这 6 列不取，
+ * 每行省 6 次过桥（见 listAssets 的 pageProjection）。
+ */
 const ANDROID_COLUMNS_PAGE = [
   '_id',
   '_display_name',
@@ -195,10 +238,10 @@ const ANDROID_COLUMNS_PAGE = [
   'bucket_display_name',
 ];
 
-/** 浠?API 1 璧峰氨瀛樺湪鐨勫垪銆備换浣曚竴鏉℃煡璇㈠け璐ラ兘閫€鍒拌繖涓€缁勯噸璇?*/
+/** 从 API 1 起就存在的列。任何一条查询失败都退到这一组重试 */
 const ANDROID_COLUMNS_CORE = [
   '_id',
-  '_display_name', // 鐪熷悕鏄?`_display_name`锛屽啓鎴?display_name 浼氳 provider 鎷掓帀
+  '_display_name', // 真名是 `_display_name`，写成 display_name 会被 provider 拒掉
   '_size',
   '_data',
   'date_added',
@@ -209,7 +252,7 @@ const ANDROID_COLUMNS_CORE = [
   'bucket_display_name',
 ];
 
-/** 浠?Cursor 瀹夊叏鍦板彇涓€涓瓧绗︿覆銆傚垪涓嶅瓨鍦?/ 鍊间负 null 閮借繑鍥?undefined锛屼笉鎶?*/
+/** 从 Cursor 安全地取一个字符串。列不存在 / 值为 null 都返回 undefined，不抛 */
 function cursorString(cursor: unknown, plusA: PlusAndroid, index: number): string | undefined {
   try {
     const v = plusA.invoke(cursor, 'getString', index);
@@ -297,7 +340,8 @@ export function extractAndroidRow(
   const addedSec = getLong('date_added');
   const modifiedSec = getLong('date_modified');
 
-  // 浼樺厛鎷嶆憚鏃堕棿锛涙病鏈夊氨閫€鍒?date_added锛堢 鈫?姣锛?  const mtime = modifiedSec ? modifiedSec * 1000 : addedSec ? addedSec * 1000 : 0;
+  // 浼樺厛鎷嶆憚鏃堕棿锛涙病鏈夊氨閫€鍒?date_added锛堢 鈫?姣锛
+          const mtime = modifiedSec ? modifiedSec * 1000 : addedSec ? addedSec * 1000 : 0;
   const takenAt = takenRaw && takenRaw > 0 ? takenRaw : mtime;
 
   const relPath = getString('relative_path') ?? '';
@@ -311,7 +355,7 @@ export function extractAndroidRow(
     size: getLong('_size') ?? 0,
     mtime,
     takenAt,
-    album: bucket || relPath.replace(/^\/|\/$/g, '') || '鐩告満鑳跺嵎',
+    album: bucket || relPath.replace(/^\/|\/$/g, '') || '相机胶卷',
     mimeType: mime || undefined,
     isVideo: mime.startsWith('video/'),
     durationMs: getLong('duration') ?? undefined,
@@ -322,11 +366,13 @@ export function extractAndroidRow(
 }
 
 /**
- * 鏌ヤ竴鎵硅銆?*鍒楅泦鍚堝け璐ヤ細鑷姩閫€鍒版牳蹇冨垪閲嶈瘯涓€娆°€?*
+ * 查一批行。**列集合失败会自动退到核心列重试一次。**
  *
- * 涓轰粈涔堝€煎緱鍗曠嫭鍐欙細`resolver.query()` 鍙鎶曞奖閲屾湁涓€涓笉瀛樺湪鐨勫垪灏辨暣鏉℃姏閿欙紝
- * 鑰屾垜浠兂瑕佺殑瀛楁閲屾湁涓€鍗婃槸 API 29+ 鎵嶆湁鐨勩€備笉閲嶈瘯鐨勮瘽锛岀棁鐘舵槸
- * 銆岃€佷竴鐐瑰効鐨勭郴缁熶笂锛屾壂鎻忕浉鍐岃繖鏉¤矾鏁翠釜鎵撲笉寮€銆嶁€斺€?鑰岃繖鏉¤矾鏄敮涓€鑳芥嬁鍒? * 鎵嬫満鍘熷鏂囦欢鍚嶄笌鎷嶆憚鏃堕棿鐨勫湴鏂广€? */
+ * 为什么值得单独写：`resolver.query()` 只要投影里有一个不存在的列就整条抛错，
+ * 而我们想要的字段里有一半是 API 29+ 才有的。不重试的话，症状是
+ * 「老一点儿的系统上，扫描相册这条路整个打不开」—— 而这条路是唯一能拿到
+ * 手机原始文件名与拍摄时间的地方。
+ */
 function queryAndroidRows(
   plusA: PlusAndroid,
   resolver: unknown,
@@ -336,8 +382,11 @@ function queryAndroidRows(
   sort: string | null,
   preferred?: readonly string[],
 ): RawMediaEntry[] {
-  // 杩斿洖 null 琛ㄧず銆岃繖缁勫垪琚?provider 鎷掍簡銆嶏紝鍜屻€屾煡寰楀埌浣嗙‘瀹炴槸绌虹殑銆嶅尯鍒嗗紑銆?  // plus.android 涓嶄細鎶?provider 鎶涚殑 IllegalArgumentException 鍙樻垚 JS 寮傚父锛?  // 瀹冩妸鏁存潯鏌ヨ**鍚炴垚涓€涓?null cursor** 鈥斺€?鎵€浠ャ€宑ursor 涓虹┖銆嶅湪杩欓噷蹇呴』褰撴垚
-  // 澶辫触淇″彿鍘绘崲涓€缁勫垪锛屽惁鍒欑棁鐘跺氨鏄浉鍐岄噷鏄庢槑鏈?105 寮犮€佺晫闈㈣ 0 椤广€?  const attempt = (cols: readonly string[]): RawMediaEntry[] | null => {
+  // 返回 null 表示「这组列被 provider 拒了」，和「查得到但确实是空的」区分开。
+  // plus.android 不会把 provider 抛的 IllegalArgumentException 变成 JS 异常，
+  // 它把整条查询**吞成一个 null cursor** —— 所以「cursor 为空」在这里必须当成
+  // 失败信号去换一组列，否则症状就是相册里明明有 105 张、界面说 0 项。
+  const attempt = (cols: readonly string[]): RawMediaEntry[] | null => {
     const cursor = plusA.invoke(resolver, 'query', uri, [...cols], selection, args, sort);
     if (!cursor) return null;
     const idx = new Map<string, number>();
@@ -368,7 +417,9 @@ function queryAndroidRows(
     return out;
   };
 
-  // 鍏堣瘯璋冪敤鏂圭粰鐨勭獎鎶曞奖锛堝垪琛ㄩ〉锛夛紝鍐嶈瘯鍏ㄥ垪锛屾渶鍚庨€€鍒拌€佺郴缁熶篃璁ょ殑鏍稿績鍒椼€?  // 椤哄簭鏈夎绌讹細绐勬姇褰辫鎷掓椂涓嶈兘鐩存帴鏀惧純 鈥斺€?閭ｇ瓑浜庛€屽垪琛ㄩ〉鍦ㄦ煇浜涙満鍣ㄤ笂绌虹櫧銆嶃€?  const candidates: readonly (readonly string[])[] = preferred
+  // 先试调用方给的窄投影（列表页），再试全列，最后退到老系统也认的核心列。
+  // 顺序有讲究：窄投影被拒时不能直接放弃 —— 那等于「列表页在某些机器上空白」。
+  const candidates: readonly (readonly string[])[] = preferred
     ? [preferred, ANDROID_COLUMNS, ANDROID_COLUMNS_CORE]
     : [ANDROID_COLUMNS, ANDROID_COLUMNS_CORE];
   for (const cols of candidates) {
@@ -376,14 +427,18 @@ function queryAndroidRows(
       const rows = attempt(cols);
       if (rows) return rows;
     } catch {
-      // 鑰佺郴缁熶笂 duration / relative_path / group_id 杩欎簺鍒椾笉瀛樺湪锛岀洿鎺ユ姏锛屾崲涓嬩竴缁?    }
+      // 老系统上 duration / relative_path / group_id 这些列不存在，直接抛，换下一组
+    }
   }
   return [];
 }
 
 /**
- * 鎶娿€屽凡缁忓彇鍥炴潵鐨勬暣鎵硅銆嶆寜 offset/limit 鍒囩墖 鈥斺€?缁欎笉鏀寔 SQL 鍒嗛〉鐨勬満鍣ㄥ厹搴曘€? *
- * 鍗曠嫭鎶藉嚭鏉ユ槸涓轰簡鑳界洿鎺ユ祴锛氬垏鐗囪竟鐣屽啓閿欙紙灏戜竴鏉°€侀噸澶嶄竴鏉★級涓嶄細鎶ラ敊锛? * 鍙細璁╃敤鎴峰湪缈婚〉鏃惰帿鍚嶅皯涓€寮犵収鐗囷紝姣斿穿婧冩洿闅惧彂鐜般€? */
+ * 把「已经取回来的整批行」按 offset/limit 切片 —— 给不支持 SQL 分页的机器兜底。
+ *
+ * 单独抽出来是为了能直接测：切片边界写错（少一条、重复一条）不会报错，
+ * 只会让用户在翻页时莫名少一张照片，比崩溃更难发现。
+ */
 export function slicePage<T>(rows: readonly T[], offset: number, limit: number): T[] {
   const skip = Math.max(0, Math.floor(offset) || 0);
   const want = Math.max(0, Math.floor(limit) || 0);
@@ -564,7 +619,7 @@ export async function androidImagePage(
     const idx = new Map(cols.map(c => [c, columnIndex(cursor, pa, c)]));
     const yieldFrame = createYielder(16);
     while (next < end && !cancelled()) {
-      if (!Number(pa.invoke(cursor, 'moveToPosition', next))) throw new Error('鍥剧墖搴撳凡鍙樺寲锛岃鍒锋柊鍚庨噸璇?);
+      if (!Number(pa.invoke(cursor, 'moveToPosition', next))) throw new Error('图片库已变化，请刷新后重试');
       next++;
       const row = extractAndroidRow(
         name => idx.has(name) ? cursorString(cursor, pa, idx.get(name)!) : undefined,
@@ -660,25 +715,38 @@ function createAndroidBridge(): NativeMediaBridge {
   }
 
   /**
-   * 璇讳竴涓?asset 鐨勫瓧鑺傘€?   *
-   * 鐢?ContentResolver 鑰屼笉鏄壘鐪熷疄璺緞锛欰ndroid 10+ 涓婄涓夋柟搴旂敤鎷夸笉鍒?   * `DATA` 鍒楅噷鐨勮矾寰勶紝鑰岀浉鍐岄噷缁濆ぇ澶氭暟璧勬簮閮藉湪閭ｉ噷銆?   *
-   * **姣忔璇诲彇鐙珛寮€娴?*锛屼笉鎸?assetId 澶嶇敤銆?   *
-   * 鍘熸潵杩欓噷澶嶇敤涓€鏉℃祦骞剁敤 `entry.pos` 璁拌处锛屼负鐨勬槸鐪佹帀閲嶅鐨?skip銆?   * 浣嗛槦鍒楀**鍚屼竴涓枃浠?*鏄?3 璺苟鍙戣涓嶅悓鍒嗙墖锛坈hunkConcurrency = 3锛夛紝
-   * `entry.pos` 浼氳涓変釜鍗忕▼浜ゆ浛鏀瑰啓锛欰 璺冲埌 4 MB 涔嬪悗锛孊 浠ヤ负鑷繁涔熷湪
-   * 4 MB 澶勶紝浜庢槸 B 鎷垮埌鐨勬槸閿欎綅鐨勬暟鎹€傚畠涓嶄細绔嬪埢鎶ラ敊 鈥斺€?闀垮害鏄鐨勩€?   * 姣忎竴鐗囩湅璧锋潵閮芥甯革紝鍙湁鏈€缁堝悎骞剁殑鍝堝笇瀵逛笉涓娿€傝繖绉?bug 浠庣幇璞″嚑涔?   * 鍙嶆帹涓嶅洖鍘熷洜锛屼笉鍊煎緱涓虹渷涓€娆?skip 鍘诲啋銆?   *
-   * ## 涓ゆ潯閫氳矾锛岄『搴忎笉鑳藉弽
+   * 读一个 asset 的字节。
    *
-   * 鐪熸満涓婂嚭杩囦竴娆?*鏈€鍗遍櫓鐨勯偅绉嶆晠闅?*锛氫笂浼犳樉绀烘垚鍔燂紝NAS 涓婄殑鏂囦欢澶у皬姝ｇ‘銆?   * 鍐呭鍗存槸 130271 涓?0x00锛岀敤浠讳綍鐪嬪浘杞欢閮芥墦涓嶅紑銆傚畾浣嶇粨鏋滄槸銆孞S 渚ч€犳暟缁勩€?   * 浜ょ粰 Java 寰€閲屽～銆嶈繖涓舰鐘跺湪 plus.android 涓婁笉鎴愮珛锛堣瑙?native-file-read.ts
-   * 閲?readChannelRange 鐨勬敞閲婏級鈥斺€?鏁版嵁琚啓杩涗簡涓€浠戒紶鍙傛椂澶嶅埗鍑烘潵鐨勫壇鏈紝
-   * `read()` 鐨勮繑鍥炲€煎嵈鏄湡鐨勶紝浜庢槸鎵€鏈夐暱搴﹁嚜妫€鍏ㄩ儴鏀捐銆?   *
-   * 鎵€浠ョ幇鍦ㄧ殑椤哄簭鏄細鍏?`openFileDescriptor` + `getChannel()`锛圝ava 鑷繁鍒嗛厤鍐呭瓨锛夛紝
-   * 鎷夸笉鍒版墠閫€鍒?InputStream锛堣€佸啓娉曪紝涓埆瀹夸富涓婁粛鍙兘鏄敮涓€鑳借蛋鐨勪竴鏉★級銆?   * 姣忔潯閮藉仛闀垮害鏍￠獙锛屼笖**棣栫墖杩樿杩囦竴閬嶃€屾槸涓嶆槸鍏?0銆?*鈥斺€旈暱搴﹀銆佸唴瀹圭┖
-   * 鏄敮涓€鑳介獥杩囨墍鏈変笅娓告牎楠岀殑澶辫触锛屽繀椤诲湪婧愬ご鎷︽帀銆?   */
+   * 用 ContentResolver 而不是找真实路径：Android 10+ 上第三方应用拿不到
+   * `DATA` 列里的路径，而相册里绝大多数资源都在那里。
+   *
+   * **每次读取独立开流**，不按 assetId 复用。
+   *
+   * 原来这里复用一条流并用 `entry.pos` 记账，为的是省掉重复的 skip。
+   * 但队列对**同一个文件**是 3 路并发读不同分片（chunkConcurrency = 3），
+   * `entry.pos` 会被三个协程交替改写：A 跳到 4 MB 之后，B 以为自己也在
+   * 4 MB 处，于是 B 拿到的是错位的数据。它不会立刻报错 —— 长度是对的、
+   * 每一片看起来都正常，只有最终合并的哈希对不上。这种 bug 从现象几乎
+   * 反推不回原因，不值得为省一次 skip 去冒。
+   *
+   * ## 两条通路，顺序不能反
+   *
+   * 真机上出过一次**最危险的那种故障**：上传显示成功，NAS 上的文件大小正确、
+   * 内容却是 130271 个 0x00，用任何看图软件都打不开。定位结果是「JS 侧造数组、
+   * 交给 Java 往里填」这个形状在 plus.android 上不成立（详见 native-file-read.ts
+   * 里 readChannelRange 的注释）—— 数据被写进了一份传参时复制出来的副本，
+   * `read()` 的返回值却是真的，于是所有长度自检全部放行。
+   *
+   * 所以现在的顺序是：先 `openFileDescriptor` + `getChannel()`（Java 自己分配内存），
+   * 拿不到才退到 InputStream（老写法，个别宿主上仍可能是唯一能走的一条）。
+   * 每条都做长度校验，且**首片还要过一遍「是不是全 0」**——长度对、内容空
+   * 是唯一能骗过所有下游校验的失败，必须在源头拦掉。
+   */
   async function readAsset(assetId: string, offset: number, length: number): Promise<Uint8Array> {
     const pa = plusA();
 
-    // 閫氳矾闆讹細鎸?`_data` 缁濆璺緞鐩磋銆傜湡鏈轰笂杩欐槸鍞竴鐪熸璧伴€氳繃鐨勪竴鏉★紝
-    // 鍥犱负 ContentResolver 瀵?content uri 涓€寰嬭繑鍥?null锛堜笉鎶涘紓甯革紝鏈€闃寸殑涓€绉嶅け璐ワ級
+    // 通路零：按 `_data` 绝对路径直读。真机上这是唯一真正走通过的一条，
+    // 因为 ContentResolver 对 content uri 一律返回 null（不抛异常，最阴的一种失败）
     const knownPath = pathById.get(assetId);
     if (knownPath) {
       const viaFile = await readViaFilePath(pa, knownPath, offset, length);
@@ -691,12 +759,15 @@ function createAndroidBridge(): NativeMediaBridge {
     const viaStream = await readAssetViaStream(pa, assetId, offset, length);
     if (viaStream) return viaStream;
 
-    // 璧板埌杩欓噷鎰忓懗鐫€涓ゆ潯鍘熺敓閫氳矾閮戒氦涓嶅嚭鍙俊鐨勫瓧鑺傘€傝涓€鏉¤繘璇婃柇椤?鈥斺€?    // 浠诲姟璇︽儏椤典細鏄剧ず杩欐潯閿欒锛屼絾鐢ㄦ埛寰堝彲鑳藉彧鎴簡銆屾垜鐨?鈫?璇婃柇銆嶉偅涓€灞忋€?    const message = `鏃犳硶浠庣浉鍐岃鍙?${assetId}锛堝亸绉?${offset}锛?{length} 瀛楄妭锛夛細閫氶亾涓庢祦涓ゆ潯鍘熺敓閫氳矾閮芥病鑳芥嬁鍒板彲鐢ㄥ瓧鑺俙;
-    recordDiagError('鐩稿唽璇诲彇', new Error(message));
+    // 走到这里意味着两条原生通路都交不出可信的字节。记一条进诊断页 ——
+    // 任务详情页会显示这条错误，但用户很可能只截了「我的 → 诊断」那一屏。
+
+          const message = `无法从相册读取 ${assetId}（偏移 ${offset}，${length} 字节）：通道与流两条原生通路都没能拿到可用字节`;
+    recordDiagError('相册读取', new Error(message));
     throw new Error(message);
   }
 
-  /** 閫氳矾涓€锛歰penFileDescriptor 鈫?FileInputStream 鈫?FileChannel锛圝ava 渚у垎閰嶏紝棣栭€夛級 */
+  /** 通路一：openFileDescriptor → FileInputStream → FileChannel（Java 侧分配，首选） */
   async function readAssetViaChannel(
     pa: PlusAndroid,
     assetId: string,
@@ -768,7 +839,7 @@ function createAndroidBridge(): NativeMediaBridge {
       assets: true,
       randomRead: true,
       directoryPicker: true,
-      note: '閫氳繃 MediaStore 璇诲彇鐩稿唽銆侫ndroid 10 鍙婁互涓婃棤闇€銆屾墍鏈夋枃浠惰闂潈闄愩€嶃€?,
+      note: '通过 MediaStore 读取相册。Android 10 及以上无需「所有文件访问权限」。',
     }),
 
     imageAccess,
@@ -782,9 +853,10 @@ function createAndroidBridge(): NativeMediaBridge {
         }
         pa.invoke(pa.runtimeMainActivity(), 'requestPermissions', permissions(), 1001);
       } catch {
-        /* 璇锋眰澶辫触鎸夋湭鎺堟潈澶勭悊锛岀敱璋冪敤鏂规彁绀虹敤鎴峰幓璁剧疆閲屽紑 */
+        /* 请求失败按未授权处理，由调用方提示用户去设置里开 */
       }
-      // 鏃у熀搴ф病鏈夋潈闄愬洖璋冿紝鐢ㄦ埛鍙墜鍔ㄥ埛鏂般€?      return false;
+      // 旧基座没有权限回调，用户可手动刷新。
+      return false;
     },
 
     async listImagePage(offset, limit, cancelled, onPreview) {
@@ -806,7 +878,7 @@ function createAndroidBridge(): NativeMediaBridge {
       try {
         while (Number(pa.invoke(cursor, 'moveToNext'))) {
           const id = cursorString(cursor, pa, idxId) ?? String(cursorLong(cursor, pa, idxId) ?? '');
-          const name = cursorString(cursor, pa, idxName) ?? '鏈懡鍚嶇浉鍐?;
+          const name = cursorString(cursor, pa, idxName) ?? '未命名相册';
           const key = id || name;
           const cur = buckets.get(key);
           if (cur) cur.count += 1;
@@ -830,11 +902,16 @@ function createAndroidBridge(): NativeMediaBridge {
       const args = [albumId];
       const want = Math.max(1, limit);
       const skip = Math.max(0, offset);
-      // 鍒嗛〉涓嬫帹鍒?SQL锛歀IMIT/OFFSET 鍐欏湪 sortOrder 閲岋紝閬垮厤鎶婂嚑涓囪鎷夎繘 JS銆?      // 浣?*涓嶆槸姣忓彴鏈哄櫒閮借**鈥斺€旇 sqlPagingSupported 鐨勬敞閲娿€?      if (sqlPagingSupported(pa, resolver, imagesUri)) {
+      // 分页下推到 SQL：LIMIT/OFFSET 写在 sortOrder 里，避免把几万行拉进 JS。
+      // 但**不是每台机器都认**——见 sqlPagingSupported 的注释。
+      if (sqlPagingSupported(pa, resolver, imagesUri)) {
         const sort = `date_added DESC LIMIT ${want} OFFSET ${skip}`;
         return queryAndroidRows(pa, resolver, imagesUri, selection, args, sort, ANDROID_COLUMNS_PAGE);
       }
-      // 鍏滃簳璺緞鎸夌浉鍐岀紦瀛樻暣鎵硅锛氫笉鍒嗛〉鐨勮瘽锛屼竴涓?2 涓囧紶鐨勭浉鍐屾瘡缈讳竴椤甸兘瑕?      // 閲嶈 2 涓囪锛堟壂鎻忔椂 pageSize=500 鈫?40 娆″叏琛ㄨ锛夛紝鎱㈠埌鐢ㄦ埛浠ヤ负鍗℃銆?      // 缂撳瓨鍙湪 offset 鍥炲埌 0锛堥噸鏂版壂鎻忥級鎴栨崲鐩稿唽鏃跺け鏁堛€?      if (!fallbackRows || fallbackRows.albumId !== albumId || skip === 0 || skip >= fallbackRows.rows.length) {
+      // 兜底路径按相册缓存整批行：不分页的话，一个 2 万张的相册每翻一页都要
+      // 重读 2 万行（扫描时 pageSize=500 → 40 次全表读），慢到用户以为卡死。
+      // 缓存只在 offset 回到 0（重新扫描）或换相册时失效。
+      if (!fallbackRows || fallbackRows.albumId !== albumId || skip === 0 || skip >= fallbackRows.rows.length) {
         fallbackRows = {
           albumId,
           rows: queryAndroidRows(pa, resolver, imagesUri, selection, args, 'date_added DESC', ANDROID_COLUMNS_PAGE),
@@ -844,11 +921,17 @@ function createAndroidBridge(): NativeMediaBridge {
     },
 
     /**
-     * 鐢ㄦ枃浠跺悕鍙嶆煡涓€鏉¤祫婧?鈥斺€?銆岀郴缁熷彧缁欎簡涓存椂鍓湰銆嶆椂鐨勬壘鍥炶矾寰勩€?     *
-     * 鍏堟寜 `_display_name + _size` 鏌ワ紙涓や釜涓€璧风敤锛屾墠涓嶄細鍦ㄤ竴鍫嗗悓鍚?     * `IMG_0001.jpg` 閲岃閿欏紶锛夛紱鏌ヤ笉鍒板啀鏀惧鍒板彧鎸夊悕瀛楋紝涓?*鍙鍞竴鍛戒腑**锛?     * 鍑虹幇涓ゆ潯鍚屽悕鏃跺畞鍙斁寮冨洖鏌ワ紝涔熶笉鑳借祵涓€寮?鈥斺€?璧岄敊鐨勫悗鏋滄槸鎶婄敤鎴风殑
-     * A 鐓х墖褰撴垚 B 浼犱笂鍘伙紝鑰屼笖鐪嬩笉鍑烘潵銆?     *
-     * 杩欓噷鐨勩€屽彧鍙?4 鏉°€嶅湪 JS 閲屽垏锛屼笉鍐嶅線 sortOrder 閲屽 `LIMIT 4`锛?     * 鏈満锛堝皬绫?M2105K81AC / Android 13锛夌殑 MediaProvider 鐩存帴鎷掓帀甯?LIMIT
-     * 鐨?sortOrder锛屾暣鏉℃煡璇㈡姏閿欙紝鍥炴煡姘歌繙杩斿洖 0 鏉°€?     */
+     * 用文件名反查一条资源 —— 「系统只给了临时副本」时的找回路径。
+     *
+     * 先按 `_display_name + _size` 查（两个一起用，才不会在一堆同名
+     * `IMG_0001.jpg` 里认错张）；查不到再放宽到只按名字，且**只认唯一命中**：
+     * 出现两条同名时宁可放弃回查，也不能赌一张 —— 赌错的后果是把用户的
+     * A 照片当成 B 传上去，而且看不出来。
+     *
+     * 这里的「只取 4 条」在 JS 里切，不再往 sortOrder 里塞 `LIMIT 4`：
+     * 本机（小米 M2105K81AC / Android 13）的 MediaProvider 直接拒掉带 LIMIT
+     * 的 sortOrder，整条查询抛错，回查永远返回 0 条。
+     */
     async findByName(name, size) {
       const pa = plusA();
       const { resolver, imagesUri } = ensureRefs();
@@ -857,27 +940,33 @@ function createAndroidBridge(): NativeMediaBridge {
       const args = exact ? [name, size] : [name];
       const rows = queryAndroidRows(pa, resolver, imagesUri, selection, args, 'date_added DESC').slice(0, 4);
       if (rows.length === 1) return rows[0];
-      if (rows.length > 1 && exact) return rows[0]; // 鍚嶅瓧涓庡ぇ灏忛兘瀵逛笂浜嗭紝鍙栨渶鏂扮殑涓€鏉?      return null;
+      if (rows.length > 1 && exact) return rows[0]; // 名字与大小都对上了，取最新的一条
+      return null;
     },
 
     async assetSize(assetId) {
       const pa = plusA();
       const { resolver, uri: Uri } = ensureRefs();
 
-      // 鍏堥棶鏂囦欢绯荤粺锛歚_data` 璺緞 + File.length() 鏄渶鐩存帴銆佷篃鏈€涓嶅彲鑳借
-      // provider 鍙傛暟鍖归厤闂鍧戞帀鐨勪竴鏉★紙鐪熸満涓?MediaStore 鏌ヨ杩欐潯璺嬁涓嶅埌闀垮害锛?      const knownPath = pathById.get(assetId);
+      // 先问文件系统：`_data` 路径 + File.length() 是最直接、也最不可能被
+      // provider 参数匹配问题坑掉的一条（真机上 MediaStore 查询这条路拿不到长度）
+      const knownPath = pathById.get(assetId);
       if (knownPath) {
         const byFile = fileLengthOf(pa, knownPath);
         if (byFile > 0) return byFile;
       }
-      // 鎸ㄥ紶琛ㄦ煡鐪熷疄澶у皬銆?      //
-      // 杩欓噷鍘熸潵鍙煡 images 琛ㄣ€傝棰戙€侀煶棰戜簬鏄嬁鍒?0锛岃€?createMediaSource.stat
-      // 鎶?0 褰撴垚銆屾簮宸叉秷澶便€嶏紙閭ｄ釜鍒ゆ柇鏈韩娌￠敊锛氳祫婧愮湡琚垹鏃剁郴缁熺‘瀹炶繑鍥?0锛夛紝
-      // 缁撴灉灏辨槸鐩稿唽閲屾槑鏄庤繕鍦ㄧ殑瑙嗛锛屼笂浼犳椂琚姤鎴愩€屾簮鏂囦欢宸蹭笉瀛樺湪銆嶃€?      //
-      // 鏌ヨ褰㈠紡鍒绘剰涓庛€屽垪鐩稿唽銆嶉偅鏉?*鍚屼竴鏉￠€氳矾**锛坰election 甯?`?` + 闈炵┖ args
-      // + 闈炵┖ sortOrder锛夛細閭ｆ潯鍦ㄧ湡鏈轰笂宸茬粡璇佹槑鑳借窇閫氾紝鑰屽師鏉ヨ繖濂楀崟鐙啓鐨?      // `query(uri, ['_size'], null, null, null)` 鎭掕繑鍥?0 鈥斺€?涓変釜 null 鍙傛暟浼氳
-      // plus.android 鍖归厤涓嶅埌閲嶈浇銆佸紓甯歌鍚炴垚绌?cursor锛岀棁鐘舵槸姣忓紶鐓х墖閮借鍒ゆ垚
-      // 銆屾簮鏂囦欢宸蹭笉瀛樺湪銆嶃€?      for (const raw of assetContentUris(assetId)) {
+      // 挨张表查真实大小。
+      //
+      // 这里原来只查 images 表。视频、音频于是拿到 0，而 createMediaSource.stat
+      // 把 0 当成「源已消失」（那个判断本身没错：资源真被删时系统确实返回 0），
+      // 结果就是相册里明明还在的视频，上传时被报成「源文件已不存在」。
+      //
+      // 查询形式刻意与「列相册」那条**同一条通路**（selection 带 `?` + 非空 args
+      // + 非空 sortOrder）：那条在真机上已经证明能跑通，而原来这套单独写的
+      // `query(uri, ['_size'], null, null, null)` 恒返回 0 —— 三个 null 参数会让
+      // plus.android 匹配不到重载、异常被吞成空 cursor，症状是每张照片都被判成
+      // 「源文件已不存在」。
+      for (const raw of assetContentUris(assetId)) {
         const rows = queryAndroidRows(
           pa,
           resolver,
@@ -890,8 +979,8 @@ function createAndroidBridge(): NativeMediaBridge {
         if (size > 0) return size;
       }
       recordDiagError(
-        '鐩稿唽澶у皬',
-        new Error(`MediaStore 閲屾壘涓嶅埌 ${assetId} 鐨勫ぇ灏忥紙images/video/file/audio 鍥涘紶琛ㄩ兘鏌ヨ繃浜嗭級`),
+        '相册大小',
+        new Error(`MediaStore 里找不到 ${assetId} 的大小（images/video/file/audio 四张表都查过了）`),
       );
       return 0;
     },
@@ -946,14 +1035,15 @@ function createIosBridge(): NativeMediaBridge {
       assets: true,
       randomRead: false,
       directoryPicker: true,
-      note: '閫氳繃 PhotoKit 鏋氫妇鐩稿唽銆傝瀛楄妭闇€瑕佸厛鎶婅祫婧愬鍑哄埌 App 娌欑洅锛堜复鏃跺崰鐢ㄤ笌鏂囦欢绛夊ぇ鐨勭┖闂达級銆?,
+      note: '通过 PhotoKit 枚举相册。读取字节需要先把资源导出到 App 沙盒（临时占用与文件等大的空间）。',
     }),
 
     async ensurePermission() {
       const pi = plusI();
       try {
         const lib = pi.importClass('PHPhotoLibrary') as { authorizationStatus(): number; requestAuthorization(a: (s: number) => void): void };
-        // 3 = PHAuthorizationStatusAuthorized锛? = Limited锛坕OS 14+ 鏈夐檺鐩稿唽锛屼篃鑳界敤锛?        const st = Number(lib.authorizationStatus());
+        // 3 = PHAuthorizationStatusAuthorized锛? = Limited锛坕OS 14+ 鏈夐檺鐩稿唽锛屼篃鑳界敤锛
+          const st = Number(lib.authorizationStatus());
         if (st === 3 || st === 4) return true;
         lib.requestAuthorization(() => {});
       } catch {
@@ -976,7 +1066,7 @@ function createIosBridge(): NativeMediaBridge {
       for (let i = 0; i < Number(result.count); i += 1) {
         const c = result.objectAtIndex(i);
         handles.set(`album:${i}`, c);
-        const title = String(pi.invoke(c, 'localizedTitle') ?? '鏈懡鍚嶇浉鍐?);
+        const title = String(pi.invoke(c, 'localizedTitle') ?? '未命名相册');
         const id = String(pi.invoke(c, 'localIdentifier') ?? `album-${i}`);
         handles.set(id, c);
         out.push({ id, name: title, count: 0 });
@@ -999,7 +1089,8 @@ function createIosBridge(): NativeMediaBridge {
       pi.invoke(opts, 'setSortDescriptors', [
         pi.invoke(pi.importClass('NSSortDescriptor'), 'sortDescriptorWithKey:ascending:', 'creationDate', false),
       ]);
-      // PhotoKit 涓嶆敮鎸?SQL 寮忓垎椤碉紝鍙兘鏁翠綋鍙栧洖鍐嶅垏鐗囥€?      // 瀵逛釜浜虹浉鍐岋紙鍑犱竾鏉★級杩欎釜鏁扮粍鍦ㄥ唴瀛橀噷鏄彲浠ユ帴鍙楃殑锛?      // 鐪熸鐨勫唴瀛樺帇鍔涙潵鑷缉鐣ュ浘锛岃€岃繖閲屽彧鎷垮厓鏁版嵁銆?      const collection = handles.get(albumId);
+      // PhotoKit 涓嶆敮鎸?SQL 寮忓垎椤碉紝鍙兘鏁翠綋鍙栧洖鍐嶅垏鐗囥€?      // 瀵逛釜浜虹浉鍐岋紙鍑犱竾鏉★級杩欎釜鏁扮粍鍦ㄥ唴瀛橀噷鏄彲浠ユ帴鍙楃殑锛?      // 鐪熸鐨勫唴瀛樺帇鍔涙潵鑷缉鐣ュ浘锛岃€岃繖閲屽彧鎷垮厓鏁版嵁銆
+          const collection = handles.get(albumId);
       const result = collection
         ? PHAsset.fetchAssetsInAssetCollectionOptions(collection, opts)
         : PHAsset.fetchAssetsWithOptions(opts);
@@ -1046,11 +1137,12 @@ function createIosBridge(): NativeMediaBridge {
     },
 
     async readAsset(assetId, offset, length) {
-      const path = tempPaths.get(assetId);
+
+          const path = tempPaths.get(assetId);
       if (!path) {
         throw new Error(
-          'iOS 鐩稿唽璇诲瓧鑺傞摼璺皻鏈墦閫氾細杩欎釜璧勬簮杩樻病鏈夊鍑哄埌鏈満銆? +
-            '褰撳墠鐗堟湰 iOS 涓嶆敮鎸佺洿鎺ュ浠芥暣涓浉鍐岋紝璇锋敼鐢ㄣ€岄€夋嫨骞剁珛鍗冲浠姐€嶃€?,
+          'iOS 相册读取字节链路尚未打通：这个资源还没有导出到本机。' +
+            '当前版本 iOS 不支持直接备份整个相册，请改用「选择并立即备份」。',
         );
       }
       const pi = plusI();
@@ -1075,7 +1167,8 @@ function createIosBridge(): NativeMediaBridge {
 
     async assetSize(assetId) {
       const pi = plusI();
-      // kCFURLFileSizeKey 瑕佹嬁鐪熷疄鏂囦欢鎵嶅噯锛屾墍浠ュ厛纭繚宸插鍑?      const path = tempPaths.get(assetId);
+      // kCFURLFileSizeKey 瑕佹嬁鐪熷疄鏂囦欢鎵嶅噯锛屾墍浠ュ厛纭繚宸插鍑?
+      const path = tempPaths.get(assetId);
       if (path) {
         return new Promise<number>((resolve) => {
           plus?.io.resolveLocalFileSystemURL(
@@ -1141,8 +1234,8 @@ export function selectMediaBridge(): NativeMediaBridge {
   if (isAndroid()) return createAndroidBridge();
   if (isIos()) return createIosBridge();
   return unsupportedBridge(
-    '銆屾壂鎻忕浉鍐屻€嶉渶瑕佺郴缁熺骇鐨勭浉鍐岃闂細Android 璧?MediaStore锛宨OS 璧?PhotoKit銆? +
-      '缃戦〉鐗堟病鏈夎繖涓兘鍔涳紝鍙兘鐢ㄣ€岄€夋嫨骞剁珛鍗冲浠姐€嶃€?,
+    '「扫描相册」需要系统级的相册访问：Android 走 MediaStore，iOS 走 PhotoKit。' +
+      '网页版没有这个能力，只能用「选择并立即备份」。',
   );
 }
 
@@ -1216,7 +1309,9 @@ export class MediaScanner {
         if (!page.length) break;
 
         for (const r of page) {
-          // 杩囨护瑕佸湪**鏋氫妇闃舵**鍋氾紝涓嶈兘绛夋帓瀹屽簭鍐嶆护 鈥斺€?          // 鐢ㄦ埛瑕佹槸鎶?20 涓囧紶缂╃暐鍥鹃兘璇昏繘鏉ュ啀绛涙帀锛屽唴瀛樺凡缁忕垎浜?          const decision = shouldSkip(
+          // 过滤要在**枚举阶段**做，不能等排完序再滤 ——
+          // 用户要是把 20 万张缩略图都读进来再筛掉，内存已经爆掉。
+          const decision = shouldSkip(
             `${album.name}/${r.name ?? r.id}`,
             r.name ?? '',
             r.size ?? 0,
@@ -1315,7 +1410,8 @@ export function isMediaKey(key: string): boolean {
  * 鎺ヤ笂涔嬪悗锛屼笂浼犲唴鏍革紙鍒嗙墖銆佹柇鐐圭画浼犮€佺浼犮€佸苟鍙戦噸璇曪級**涓€琛岄兘涓嶇敤鏀?* 鈥斺€? * 瀹冨彧璁?`readRange`/`stat`锛屼笉鍏冲績瀛楄妭鏄粠 blob銆佹矙鐩掓枃浠惰繕鏄?MediaStore 鏉ョ殑銆? * 杩欐鏄綋鍒濇妸鍐呮牳鍐欐垚渚濊禆娉ㄥ叆鐨勭洿鎺ュ洖鎶ャ€? */
 export function createMediaSource(bridge: NativeMediaBridge): SourceAdapter {
   const android = bridge.platform === 'android';
-  // 鍙媶鍘熷濯掍綋瀛楄妭銆備笂浼犲垎鐗囥€佸姞瀵嗗抚鍜屾柇鐐逛綅鍥句粛鎸夊悇鑷師鏉ョ殑杈圭晫澶勭悊銆?  const maxRead = 128 * 1024;
+  // 鍙媶鍘熷濯掍綋瀛楄妭銆備笂浼犲垎鐗囥€佸姞瀵嗗抚鍜屾柇鐐逛綅鍥句粛鎸夊悇鑷師鏉ョ殑杈圭晫澶勭悊銆
+          const maxRead = 128 * 1024;
   const beforeRead = android ? createYielder(16) : null;
   return {
     name: `media:${bridge.platform}`,

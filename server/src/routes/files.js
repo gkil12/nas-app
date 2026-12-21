@@ -230,17 +230,58 @@ export function register(router) {
     const q = (ctx.query.get('q') || '').trim();
     const type = (ctx.query.get('type') || '').trim();
     const device = (ctx.query.get('device') || '').trim();
+    const tag = (ctx.query.get('tag') || '').trim();
+    const place = (ctx.query.get('place') || '').trim();
+    const parseTime = (raw, name) => {
+      if (!raw) return undefined;
+      // 10 位是 Unix 秒、13 位是毫秒；之前把 10 位直接当毫秒，2001 年的数会被
+      // Date 当 1970 年附近 —— 同一个值还因 /^\d{10,13}$/ 而跳过 Date.parse 校验。
+      if (/^\d{10}$/.test(raw)) return Number(raw) * 1000;
+      if (/^\d{13}$/.test(raw)) return Number(raw);
+      const t = Date.parse(raw);
+      if (!Number.isFinite(t)) throw new HttpError(400, `${name} 不是有效日期`, 'BAD_DATE');
+      return t;
+    };
+    const from = parseTime((ctx.query.get('from') || '').trim(), 'from');
+    const to = parseTime((ctx.query.get('to') || '').trim(), 'to');
+    if (from !== undefined && to !== undefined && from > to) throw new HttpError(400, 'from 不能晚于 to', 'BAD_DATE_RANGE');
 
     if (type && !TYPE_ORDER.includes(type)) throw new HttpError(400, '未知类型', 'BAD_TYPE');
-    if (!q && !type && !device) throw new HttpError(400, '至少需要 q / type / device 之一', 'MISSING_QUERY');
+    if (!q && !type && !device && !tag && !place && from === undefined && to === undefined) {
+      throw new HttpError(400, '至少需要 q / type / device / tag / place / from / to 之一', 'MISSING_QUERY');
+    }
     if (q && q.length < 2) throw new HttpError(400, '搜索词至少 2 个字符', 'QUERY_TOO_SHORT');
 
     const limit = Math.min(Math.max(Number(ctx.query.get('limit')) || 100, 1), 500);
     const offset = Math.max(Number(ctx.query.get('offset')) || 0, 0);
 
-    const filter = { q, type, device, owner: ownerOf(ctx) };
-    const total = files.countSearchFiltered(filter);
-    const rows = files.searchFiltered(filter, limit, offset).map((r) => ({
+    const filter = { q, type, device, owner: ownerOf(ctx), from, to };
+    let total;
+    let matched;
+    // 标签和地点是「文件之外」的元数据：老库没有列，存在 settings 的 JSON 里。
+    // 只能在候选集上过滤后再分页；之前先算的 total/matched 会被覆盖，白查两次。
+    // 这里拿到完整候选集后自己 slice，否则超过 5000 条时 total 会被截断成 5000。
+    if (tag || place) {
+      const ownerKey = ownerOf(ctx) ?? '*';
+      const readMap = (key) => { try { return JSON.parse(settings.get(key, '{}') || '{}'); } catch { return {}; } };
+      const tags = readMap(`file-tags:${ownerKey}`);
+      const places = readMap(`photo-meta:${ownerKey}`) || {};
+      const matchedAll = files.searchFiltered(filter, 2147483647, 0).filter((r) => {
+        if (tag && !(Array.isArray(tags[r.path]) && tags[r.path].includes(tag))) return false;
+        if (place) {
+          const meta = places[r.path];
+          const pn = meta && typeof meta === 'object' ? String(meta.place ?? '') : '';
+          if (pn !== place) return false;
+        }
+        return true;
+      });
+      total = matchedAll.length;
+      matched = matchedAll.slice(offset, offset + limit);
+    } else {
+      total = files.countSearchFiltered(filter);
+      matched = files.searchFiltered(filter, limit, offset);
+    }
+    const rows = matched.map((r) => ({
       path: r.path,
       name: path.posix.basename(r.path),
       type: classifyExtension(path.posix.extname(r.path).slice(1)),
@@ -254,6 +295,10 @@ export function register(router) {
       q,
       type,
       device,
+      tag,
+      place,
+      from: from ?? null,
+      to: to ?? null,
       count: rows.length,
       total,
       offset,

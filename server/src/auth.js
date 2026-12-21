@@ -44,6 +44,26 @@ export const authLimiter = createFailureLimiter({
   lockMs: config.authLockMs,
 });
 
+/**
+ * 设备令牌的 last_seen_at / last_ip 是「最近一次活动」的展示字段，不需要逐请求落库。
+ * 每次认证都做一次 UPDATE 会让一个高频轮询的客户端把 SQLite 写锁占满；
+ * 这里把 60 秒内的访问合并成一次写入，并把合并掉的数量一起补进 use_count
+ * （逐次 use_count 的精度让位于把写次数从每请求 1 次降到每分钟至多 1 次）。
+ */
+const TOKEN_TOUCH_INTERVAL_MS = 60_000;
+const pendingTouches = new Map();
+
+function touchToken(rec, ip) {
+  const last = Number(rec.last_seen_at) || 0;
+  if (!last || Date.now() - last >= TOKEN_TOUCH_INTERVAL_MS) {
+    const pending = pendingTouches.get(rec.id) || 0;
+    pendingTouches.delete(rec.id);
+    tokens.touch(rec.id, ip, pending + 1);
+  } else {
+    pendingTouches.set(rec.id, (pendingTouches.get(rec.id) || 0) + 1);
+  }
+}
+
 /** 真正校验凭据。401 会原样抛出，由调用方决定「要不要计一次失败」 */
 function authenticate(req) {
   const header = req.headers.authorization || '';
@@ -66,7 +86,7 @@ function authenticate(req) {
   if (rec.expires_at && rec.expires_at <= Date.now()) {
     throw new HttpError(401, '管理员会话已过期，请重新输入管理员密码', 'SESSION_EXPIRED');
   }
-  tokens.touch(rec.id, clientIp(req));
+  touchToken(rec, clientIp(req));
 
   const kind = rec.kind === 'admin' ? 'admin' : 'device';
   const userId = rec.user_id || DEFAULT_USER_ID;
@@ -176,6 +196,11 @@ function isUploadWrite(method, pathname) {
   return false;
 }
 
+/** 纯读取的 POST：打包下载只是用请求体传路径，不改变任何服务器状态。 */
+function isReadOnlyPost(method, pathname) {
+  return method === 'POST' && pathname === '/api/v1/files/pack-download';
+}
+
 /**
  * 按令牌 scope 拦写操作。挂在鉴权之后、路由之前 —— 这样新增路由也不会漏。
  * 读（GET/HEAD）对所有 scope 放行；写操作：
@@ -189,9 +214,10 @@ export function enforceScope(principal, method, pathname) {
   const scope = principal.scope || 'full';
   if (scope === 'full') return;
   if (scope === 'read') {
+    if (isReadOnlyPost(method, pathname)) return;
     throw new HttpError(403, '这把令牌只有只读权限，不能上传、删除或修改。', 'SCOPE_READ_ONLY');
   }
-  if (scope === 'upload' && !isUploadWrite(method, pathname)) {
+  if (scope === 'upload' && !isUploadWrite(method, pathname) && !isReadOnlyPost(method, pathname)) {
     throw new HttpError(403, '这把令牌只有上传权限，不能删除文件或修改设置。', 'SCOPE_UPLOAD_ONLY');
   }
 }

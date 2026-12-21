@@ -7,7 +7,7 @@ import { config } from '../config.js';
 import { HttpError, json, readJson, pipeToFile, int } from '../http.js';
 import { safeResolve, sanitizeName, uniquePath, PathError } from '../safe-path.js';
 import { assertWritePath } from '../paths.js';
-import { files, uploads, targets, trash, audit } from '../db.js';
+import { files, uploads, targets, trash, audit, users, quotaUsage } from '../db.js';
 import { conflictPolicyOf, dedupModeOf } from '../policy.js';
 import { touchDevice, clientIp, ownerOf } from '../auth.js';
 
@@ -74,7 +74,7 @@ function quotaGap(incomingBytes, excludeUploadId = null) {
   // complete 阶段要排除当前任务自己的分片，否则同一份字节被算两遍（见调用处）。
   // 注意：这里是**全局配额**，files.stats() 刻意不传 owner —— 配额是整块盘的物理上限，
   // 不是「每个成员一块」，按 owner 过滤会严重低估真实占用。
-  const used = files.stats().bytes + uploads.tmpBytes(excludeUploadId) + trash.totalBytes();
+  const used = quotaUsage(null, excludeUploadId);
   const after = used + incomingBytes;
   if (after <= config.quotaBytes) return null;
   return {
@@ -85,8 +85,40 @@ function quotaGap(incomingBytes, excludeUploadId = null) {
   };
 }
 
+/**
+ * 成员配额闸门（与全局 quotaGap 独立，两个都要过）。
+ * NULL / 0 = 没给这位成员单独设限。只算该成员自己的归档 + 分片 + 回收站；
+ * 不把别家成员的占用算进来 —— 这正是「成员配额」和「全局配额」的区别。
+ */
+function memberQuotaGap(owner, incomingBytes, excludeUploadId = null) {
+  if (!owner) return null;
+  const quota = users.quotaOf(owner);
+  if (quota == null || quota <= 0) return null;
+  const used = quotaUsage(owner, excludeUploadId);
+  const after = used + incomingBytes;
+  if (after <= quota) return null;
+  return {
+    scope: 'member',
+    ownerId: owner,
+    ownerName: users.get(owner)?.name ?? owner,
+    used,
+    limit: quota,
+    incoming: incomingBytes,
+    overflow: after - quota,
+  };
+}
+
 function throwQuota(gap) {
   const gb = (n) => (n / 1024 ** 3).toFixed(2);
+  if (gap.scope === 'member') {
+    throw new HttpError(
+      507,
+      `超出成员存储配额（${gap.ownerName}）：上限 ${gb(gap.limit)} GB，已用 ${gb(gap.used)} GB，` +
+        `本次需要 ${gb(gap.incoming)} GB，还差 ${gb(gap.overflow)} GB。` +
+        `请清理该成员的文件，或请管理员在成员设置里调高配额。`,
+      'QUOTA_EXCEEDED',
+    );
+  }
   throw new HttpError(
     507,
     `超出存储配额：上限 ${gb(gap.limit)} GB，已用 ${gb(gap.used)} GB，` +
@@ -313,7 +345,7 @@ export function register(router) {
     // —— 全新任务 ——
     // 走到这里说明前面所有「不新增占用」的分支都没命中（秒传、去重、空文件、
     // 同路径已存在、策略跳过），这次是真的要往 NAS 上写新字节，所以过配额闸门。
-    const gap = quotaGap(size);
+    const gap = quotaGap(size) || memberQuotaGap(owner, size);
     if (gap) throwQuota(gap);
 
     const chunkSize = Math.min(Number(b.chunkSize) || config.chunkSize, config.chunkSize);
@@ -358,7 +390,7 @@ export function register(router) {
 
     json(res, 200, {
       ok: true, idx, bytes: written,
-      receivedCount: uploads.chunkIndexes(p.id).length,
+      receivedCount: uploads.chunkCount(p.id),
       receivedBytes: uploads.receivedBytes(p.id),
     });
   });
@@ -510,7 +542,7 @@ export function register(router) {
     // 每个都在 init 时看到「还有空间」。这次以**当前**用量为准。
     // 被跳过的情况不占新空间，不必查。
     if (!skipped) {
-      const gap = quotaGap(finalSize, u.id);
+      const gap = quotaGap(finalSize, u.id) || memberQuotaGap(u.owner_id, finalSize, u.id);
       if (gap) {
         uploads.clearChunks(u.id);
         await fsp.unlink(merged).catch(() => {});

@@ -519,6 +519,14 @@ function openStats(): void {
   uni.navigateTo({ url: '/pages/stats/index' });
 }
 
+function openOpsDashboard(): void {
+  uni.navigateTo({ url: '/pages/ops-dashboard/index' });
+}
+
+function openAutoBackup(): void {
+  uni.navigateTo({ url: '/pages/auto-backup/index' });
+}
+
 function openBrowse(): void {
   uni.navigateTo({ url: '/pages/browse/index' });
 }
@@ -534,6 +542,10 @@ function openDevices(): void {
 
 function openMembers(): void {
   uni.navigateTo({ url: '/pages/members/index' });
+}
+
+function openShareAdmin(): void {
+  uni.navigateTo({ url: '/pages/share-admin/index' });
 }
 
 function openSecurity(): void {
@@ -564,8 +576,11 @@ const ALL_ENTRIES = [
   { key: 'photos', group: 'transfer', icon: 'media', label: '云相册', hint: '查看已备份的照片和视频', go: openNasPhotos, adminOnly: false },
   { key: 'members', group: 'family', label: '家庭成员', hint: '分配每位家人的文件夹权限', go: openMembers, adminOnly: true },
   { key: 'devices', group: 'family', label: '设备与令牌', hint: '管理允许连接的设备', go: openDevices, adminOnly: true },
+  { key: 'share-admin', group: 'family', label: '分享管理', hint: '管理持久分享链接与访问权限', go: openShareAdmin, adminOnly: true },
   { key: 'family', group: 'family', label: '家庭配置', hint: '设置备份位置和时间', go: openFamilyConfig, adminOnly: true },
   { key: 'stats', group: 'transfer', label: '统计', hint: '按文件类型或设备查看用量', go: openStats, adminOnly: true },
+  { key: 'ops', group: 'system', label: '运维看板', hint: '查看健康状态、用量、快照与周报', go: openOpsDashboard, adminOnly: true },
+  { key: 'backup', group: 'family', label: '自动备份设置', hint: '配置备份根目录和策略', go: openAutoBackup, adminOnly: true },
   // 「浏览归档」副模式**保留**：看自己在 NAS 上的东西是方案 2.1 明确给家人的能力
   { key: 'browse', group: 'transfer', icon: 'search', label: '浏览归档', hint: '按名称或类型查找文件', go: openBrowse, adminOnly: false },
   { key: 'duplicates', group: 'transfer', label: '重复文件清理', hint: '查找内容相同的文件', go: openDuplicates, adminOnly: true },
@@ -670,6 +685,19 @@ function clearPending(): void {
 
 function openQueue(): void {
   uni.reLaunch({ url: '/pages/queue/index' });
+}
+
+function openFamilyTimeline(): void {
+  uni.navigateTo({ url: '/pages/family-timeline/index' });
+}
+function openFamilyExtras(): void {
+  uni.navigateTo({ url: '/pages/family-extras/index' });
+}
+function openOfflineCache(): void {
+  uni.navigateTo({ url: '/pages/offline-cache/index' });
+}
+function openEncryptedReadonly(): void {
+  uni.navigateTo({ url: '/pages/encrypted-readonly/index' });
 }
 
 // —— 高级设置折叠 ——
@@ -818,6 +846,42 @@ async function installAppUpdate(): Promise<void> {
       <view class="btn ghost" role="button" :aria-disabled="probing" @tap="reprobe">
         {{ probing ? '正在探测…' : '重新探测地址' }}
       </view>
+      </view>
+
+      <view class="entry" role="button" aria-label="打开家庭时间线" @tap="openFamilyTimeline">
+        <view class="eico"><text class="timeline-entry-mark" aria-hidden="true">◷</text></view>
+        <view class="emain">
+          <view class="en">家庭时间线</view>
+          <view class="em">按时间、成员、地点和家人看照片</view>
+        </view>
+        <view class="earrow" aria-hidden="true" />
+      </view>
+
+      <view class="entry" role="button" aria-label="打开家庭记忆" @tap="openFamilyExtras">
+        <view class="eico"><text aria-hidden="true">✦</text></view>
+        <view class="emain">
+          <view class="en">家庭记忆</view>
+          <view class="em">那年今日、事件、月度精选、相似照片、人物与地图、协作相册</view>
+        </view>
+        <view class="earrow" aria-hidden="true" />
+      </view>
+
+      <view class="entry" role="button" aria-label="打开离线缓存" @tap="openOfflineCache">
+        <view class="eico"><text aria-hidden="true">⇩</text></view>
+        <view class="emain">
+          <view class="en">离线缓存</view>
+          <view class="em">查看已下载内容、占用量与缓存上限</view>
+        </view>
+        <view class="earrow" aria-hidden="true" />
+      </view>
+
+      <view class="entry" role="button" aria-label="打开加密目录只读浏览" @tap="openEncryptedReadonly">
+        <view class="eico"><text aria-hidden="true">◈</text></view>
+        <view class="emain">
+          <view class="en">加密目录只读浏览</view>
+          <view class="em">服务端只存密文；只读列表与共享参数</view>
+        </view>
+        <view class="earrow" aria-hidden="true" />
       </view>
 
       <!-- ② 服务器 -->
@@ -1473,6 +1537,7 @@ async function installAppUpdate(): Promise<void> {
 .entry .eico { border-radius: 13px; }
 .entry-list .entry:first-child .eico { background: var(--primary-soft); }
 .eico .action-symbol { filter: var(--icon-filter); width: 21px; height: 21px; }
+.timeline-entry-mark { font-size: 21px; line-height: 1; color: var(--primary-dark); }
 .emain {
   flex: 1;
   min-width: 0;

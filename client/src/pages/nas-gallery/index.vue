@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, ref, shallowReactive, shallowRef, watch } from 'vue';
 import { onShow, onHide, onUnload, onBackPress } from '@dcloudio/uni-app';
 import AppHeader from '../../components/AppHeader.vue';
 import TabBar from '../../components/TabBar.vue';
@@ -42,11 +42,11 @@ const player = usePlayerStore();
 const directory = shallowRef<PhotoDirectoryResponse | null>(null);
 const currentPath = ref('');
 const pathStack = ref<string[]>([]);
-const thumbnails = ref<Record<string, string>>({});
+const thumbnails = ref<Record<string, string>>(shallowReactive({}));
 // 正在下载的缩略图。格子据此显示转圈，而不是「一片空白等它自己冒出来」——
 // 空白和「这张图坏了」在视觉上无法区分，用户会以为没反应。
 // `true` = 在下载；`'fail'` = 已经失败过，别再重试，直接显示破图标记
-const thumbPending = ref<Record<string, boolean | 'fail'>>({});
+const thumbPending = ref<Record<string, boolean | 'fail'>>(shallowReactive({}));
 const loading = ref(false);
 const configured = ref<boolean | null>(null);
 const error = ref('');
@@ -76,8 +76,8 @@ const media = computed(() => directory.value?.media ?? []);
 const directories = computed(() => directory.value?.directories ?? []);
 const photos = computed(() => photoOnly(media.value));
 const videos = computed(() => media.value.filter((m) => m.type === 'video'));
-const photoPageItems = computed(() => photos.value.slice(page.value * PAGE_SIZE, (page.value + 1) * PAGE_SIZE));
-const videoPageItems = computed(() => videos.value.slice(videoPage.value * VIDEO_PAGE, (videoPage.value + 1) * VIDEO_PAGE));
+const photoPageItems = computed(() => photos.value.slice(page.value * PAGE_SIZE, (page.value + 1) * PAGE_SIZE).map((m) => ({ ...m, k: pathOf(m.name) })));
+const videoPageItems = computed(() => videos.value.slice(videoPage.value * VIDEO_PAGE, (videoPage.value + 1) * VIDEO_PAGE).map((m) => ({ ...m, k: pathOf(m.name) })));
 const totalPages = computed(() => Math.max(1, Math.ceil(photos.value.length / PAGE_SIZE)));
 const totalVideoPages = computed(() => Math.max(1, Math.ceil(videos.value.length / VIDEO_PAGE)));
 const countLabel = computed(() => formatCount(directory.value?.count.media ?? 0));
@@ -1194,10 +1194,10 @@ function takenLabel(value: number | null): string {
                 :aria-label="`预览 ${item.name}`"
                 @tap="openViewer(photos, page * PAGE_SIZE + i)"
               >
-                <image v-if="thumbnails[pathOf(item.name)]" class="photo" :src="thumbnails[pathOf(item.name)]" mode="aspectFill" />
+                <image v-if="thumbnails[item.k]" class="photo" :src="thumbnails[item.k]" mode="aspectFill" />
                 <view v-else class="photo-placeholder">
-                  <view v-if="thumbPending[pathOf(item.name)] === true" class="photo-spinner" />
-                  <text v-else-if="thumbPending[pathOf(item.name)] === 'fail'">!</text>
+                  <view v-if="thumbPending[item.k] === true" class="photo-spinner" />
+                  <text v-else-if="thumbPending[item.k] === 'fail'">!</text>
                   <image v-else class="action-symbol" src="/static/nav/media.svg" aria-hidden="true" />
                 </view>
               </view>
@@ -1216,9 +1216,9 @@ function takenLabel(value: number | null): string {
             <view v-if="videos.length" class="video-wall">
               <view v-for="item in videoPageItems" :key="item.name" class="vc" @tap="playMedia(item.name, 'video')">
                 <view class="vth">
-                  <image v-if="thumbnails[pathOf(item.name)]" class="vimg" :src="thumbnails[pathOf(item.name)]" mode="aspectFill" />
-                  <view v-else class="vph">
-                    <view v-if="thumbPending[pathOf(item.name)] === true" class="photo-spinner" />
+                  <image v-if="thumbnails[item.k]" class="vimg" :src="thumbnails[item.k]" mode="aspectFill" />
+                    <view v-else class="vph">
+                    <view v-if="thumbPending[item.k] === true" class="photo-spinner" />
                     <text v-else>▶</text>
                   </view>
                   <view class="pb" aria-hidden="true">▶</view>

@@ -286,6 +286,7 @@ import { READY_TIMEOUT_MS, createReadyGate, startupGate } from '../src/core/read
 import { uploadFile } from '../src/core/uploader';
 import { STALL_ALERT_MS, TransferQueue, stalledMsOf, type TaskItem } from '../src/core/queue';
 import type { SourceFile } from '../src/core/source';
+import { AUTO_BACKUP_COOLDOWN_MS, createAutoBackupRunner, evaluateBackupWindow, shouldAutoCheck, type AutoBackupReportBody, type AutoBackupWindowConfig } from '../src/core/autoBackupGuard';
 
 const t = new Runner();
 
@@ -4546,6 +4547,81 @@ function testTimeline(): void {
   t.eq('乱序输入仍按时间倒序分组', reversed[0].key, '2026');
 }
 
+async function testAutoBackupGuard(): Promise<void> {
+  t.section('自动备份触发条件（客户端纯函数）');
+  const localAt = (h: number, m: number, day = 15): number => new Date(2026, 0, day, h, m, 0, 0).getTime();
+  const day = new Date(2026, 0, 15).getDay();
+  const bc: AutoBackupWindowConfig = {
+    enabled: true, requireWifi: false, wifiNames: [], requireCharging: false,
+    daysOfWeek: null, windowStartMinute: null, windowEndMinute: null,
+  };
+  const ev = (cfg: AutoBackupWindowConfig, context: Record<string, unknown> = {}) =>
+    evaluateBackupWindow(cfg, { now: localAt(10, 0), ...context } as never);
+
+  t.eq('enabled 不为 true -> disabled', ev({ ...bc, enabled: false }).reason, 'disabled');
+  t.eq('默认条件 eligible', ev(bc).reason, 'eligible');
+  t.eq('requireWifi 非 wifi -> no_wifi', ev({ ...bc, requireWifi: true }, { networkType: 'cellular' }).reason, 'no_wifi');
+  t.eq('requireWifi 缺失 networkType -> no_wifi', ev({ ...bc, requireWifi: true }).reason, 'no_wifi');
+  t.eq('requireWifi + wifi -> eligible', ev({ ...bc, requireWifi: true }, { networkType: 'wifi' }).ok, true);
+  t.eq('wifiNames 命中放行', ev({ ...bc, wifiNames: ['Home', '5G'] }, { wifiName: 'Home' }).ok, true);
+  t.eq('wifiNames 不命中 -> wifi_not_allowed', ev({ ...bc, wifiNames: ['Home'] }, { wifiName: 'Other' }).reason, 'wifi_not_allowed');
+  t.eq('wifiNames 非空但 wifiName 缺失 -> wifi_unknown', ev({ ...bc, wifiNames: ['Home'] }).reason, 'wifi_unknown');
+  t.eq('wifiNames 空数组无限制', ev({ ...bc, wifiNames: [] }).ok, true);
+  t.eq('requireCharging 未充电 -> not_charging', ev({ ...bc, requireCharging: true }, { charging: false }).reason, 'not_charging');
+  t.eq('requireCharging 缺失 -> not_charging', ev({ ...bc, requireCharging: true }).reason, 'not_charging');
+  t.eq('charging=true 通过', ev({ ...bc, requireCharging: true }, { charging: true }).ok, true);
+  t.eq('daysOfWeek 命中', ev({ ...bc, daysOfWeek: [day] }).ok, true);
+  t.eq('daysOfWeek 不命中 -> out_of_window', ev({ ...bc, daysOfWeek: [(day + 1) % 7] }).reason, 'out_of_window');
+  t.eq('普通窗口起点包含', ev({ ...bc, windowStartMinute: 540, windowEndMinute: 1080 }, { now: localAt(9, 0) }).ok, true);
+  t.eq('普通窗口终点排除', ev({ ...bc, windowStartMinute: 540, windowEndMinute: 1080 }, { now: localAt(18, 0) }).reason, 'out_of_window');
+  t.eq('跨午夜 23:59 通过', ev({ ...bc, windowStartMinute: 1320, windowEndMinute: 360 }, { now: localAt(23, 59) }).ok, true);
+  t.eq('跨午夜 00:00 通过', ev({ ...bc, windowStartMinute: 1320, windowEndMinute: 360 }, { now: localAt(0, 0) }).ok, true);
+  t.eq('跨午夜 06:00 排除', ev({ ...bc, windowStartMinute: 1320, windowEndMinute: 360 }, { now: localAt(6, 0) }).reason, 'out_of_window');
+  t.check('shouldAutoCheck 是 evaluateBackupWindow(...).ok 的快捷方式', shouldAutoCheck(bc, { now: localAt(10, 0) }) && !shouldAutoCheck({ ...bc, enabled: false }, { now: localAt(10, 0) }));
+
+  t.section('自动备份 runner：只补新增 + 冷却');
+  let checkCalls = 0;
+  let uploadCalls = 0;
+  const reportLog: { body: AutoBackupReportBody | null } = { body: null };
+  const seen: number[] = [];
+  const deps = {
+    loadConfig: async (): Promise<AutoBackupWindowConfig> => ({ ...bc, lastRunAt: null }),
+    listLocalFiles: async () => [
+      { name: 'a.jpg', size: 10, mtime: 100 },
+      { name: 'b.jpg', size: 20, mtime: 200 },
+    ],
+    check: async (files: readonly { name: string }[]) => {
+      checkCalls += 1; seen.push(files.length);
+      return { runId: 'r1', toUpload: [{ name: 'b.jpg', size: 20, mtime: 200 }], skipped: 1 };
+    },
+    upload: async (_item: unknown, _runId: string): Promise<number> => { uploadCalls += 1; return 20; },
+    report: async (body: AutoBackupReportBody): Promise<unknown> => { reportLog.body = body; return {}; },
+    now: (): number => localAt(10, 0),
+  };
+  const runner = createAutoBackupRunner(deps);
+  const first = await runner.run({ networkType: 'wifi', charging: true });
+  t.eq('check 返回 toUpload -> 只上传新增 1 个', first.uploaded, 1);
+  t.eq('skipped 沿用 check 的 1', first.skipped, 1);
+  t.eq('bytes 来自 upload 返回值', first.bytes, 20);
+  t.eq('check 只调用一次', checkCalls, 1);
+  t.eq('upload 只调用一次', uploadCalls, 1);
+  t.eq('listLocalFiles 的 2 个文件都送去 check', seen.join(','), '2');
+  const rb = reportLog.body;
+  t.check('report 收到 runId/uploaded/skipped/bytes/failed=[]', Boolean(rb && rb.runId === 'r1' && rb.uploaded === 1 && rb.skipped === 1 && rb.bytes === 20 && rb.failed.length === 0));
+  const second = await runner.run({ networkType: 'wifi', charging: true });
+  t.eq('冷却期内再次 run -> recent', second.status, 'recent');
+  t.eq('冷却默认 15 分钟', AUTO_BACKUP_COOLDOWN_MS, 15 * 60 * 1000);
+
+  const disabledRunner = createAutoBackupRunner({ ...deps, loadConfig: async () => ({ ...bc, enabled: false }) });
+  t.eq('不满足条件不触碰文件 -> ineligible', (await disabledRunner.run()).status, 'ineligible');
+
+  const recentRunner = createAutoBackupRunner({ ...deps, loadConfig: async () => ({ ...bc, lastRunAt: localAt(9, 55) }) });
+  t.eq('lastRunAt 在冷却期内 -> recent', (await recentRunner.run()).status, 'recent');
+
+  const emptyRunner = createAutoBackupRunner({ ...deps, listLocalFiles: async () => [] });
+  t.eq('没有本地文件 -> empty', (await emptyRunner.run()).status, 'empty');
+}
+
 async function main(): Promise<void> {
   console.log('NAS 同步客户端 · 验收测试');
   console.log('纯逻辑单测 + 对真实服务端的端到端验收\n');
@@ -4576,6 +4652,7 @@ async function main(): Promise<void> {
   testBase64();
   testThumbCache();
   testTimeline();
+  await testAutoBackupGuard();
   await testGuestInboxApi();
   testMainTabs();
   testUiTheme();

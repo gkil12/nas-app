@@ -401,6 +401,11 @@ export interface SearchResponse {
   type?: string;
   /** 生效的设备筛选（可能为空） */
   device?: string;
+  /** 标签 / 地点 / 拍摄时间范围筛选 */
+  tag?: string;
+  place?: string;
+  from?: number | null;
+  to?: number | null;
   count: number;
   total: number;
   offset: number;

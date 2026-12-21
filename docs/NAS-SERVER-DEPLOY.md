@@ -13,9 +13,10 @@
 
 1. **代码**：`src/` 与仓库 `server/src` 同版本；`package.json` 也同步（`type: module`）。
 2. **guest-inbox 运行库**：`server/src/guest-inbox.js` 用 `import ... from '../../guest-inbox/server.mjs'`，
-   即容器里的 `/guest-inbox/{server.mjs,lib,public}`。仓库 Dockerfile 是「以仓库根为上下文」写的
+   即容器里的 `/guest-inbox/{server.mjs,lib,public}`。仓库根的 `server/Dockerfile` 是「以仓库根为上下文」写的
    （`COPY server/...`、`COPY guest-inbox/...`），**直接放到 `nas_app/` 用会全部 walk 失败**。
-   NAS 上要用的 Dockerfile 见 `incoming` 里的那份（`COPY src`、`COPY guest-inbox/...`）。
+   NAS 扁平上下文用 `server/Dockerfile.nas`（`COPY src`、`COPY guest-inbox/...`）：`server/docker-compose.yml`
+   已指向它，`deploy/make-package.py` 也把它打包成包内的 `Dockerfile`。
 3. **两个目录不能互相包含**：guest-inbox 启动时校验 `archiveDir` 与 `uploadDir`，
    互相包含会直接 `Error: 归档目录与收件目录不能互相包含` 然后崩在启动阶段（容器 `Restarting`）。
 

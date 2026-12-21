@@ -38,6 +38,11 @@ const loading = ref(false);
 const error = ref('');
 const kind = ref<'all' | MediaKind>('all');
 const keyword = ref('');
+const selectedPaths = ref<string[]>([]);
+const tagFilter = ref('');
+const tagInput = ref('');
+const entryTags = ref<Record<string, string[]>>({});
+const bulkBusy = ref(false);
 /** 一次渲染多少行。上千项的大目录全铺出来会让「显示更多」形同虚设，也会卡住首屏 */
 const PAGE = 80;
 const shown = ref(PAGE);
@@ -131,11 +136,62 @@ const filtered = computed<FsEntry[]>(() => {
   const q = keyword.value.trim().toLowerCase();
   return ordered.value.filter((e) => {
     if (q && !e.name.toLowerCase().includes(q)) return false;
+    if (tagFilter.value && !(entryTags.value[join(path.value, e.name)] ?? []).includes(tagFilter.value)) return false;
     // 文件夹不受类型筛选影响：把文件夹筛掉，用户就没法往下钻了
     if (kind.value === 'all' || e.type === 'dir') return true;
     return kindOf(e.name) === kind.value;
   });
 });
+
+async function loadTags(): Promise<void> {
+  const client = session.authClient;
+  if (!client) return;
+  try {
+    const result = await (client as unknown as { request<T>(method: 'GET', path: string): Promise<T> }).request<{ tags?: Record<string, string[]> }>('GET', '/api/v1/files/tags');
+    entryTags.value = result.tags ?? {};
+  } catch { /* tagging remains optional on older servers */ }
+}
+
+const availableTags = computed(() => [...new Set(Object.values(entryTags.value).flat())].sort());
+function fullPath(entry: FsEntry): string { return join(path.value, entry.name); }
+function toggleSelected(entry: FsEntry): void {
+  const full = fullPath(entry);
+  selectedPaths.value = selectedPaths.value.includes(full)
+    ? selectedPaths.value.filter((item) => item !== full) : [...selectedPaths.value, full];
+}
+async function bulkMove(): Promise<void> {
+  const client = session.authClient;
+  if (!client || !selectedPaths.value.length || bulkBusy.value) return;
+  const parent = await new Promise<string>((resolve) => uni.showModal({ title: '批量移动', editable: true, placeholderText: '目标目录完整路径', success: (r) => resolve(r.confirm ? r.content.trim() : '') }));
+  if (!parent) return;
+  bulkBusy.value = true;
+  try { await client.batchMoveFiles(selectedPaths.value, parent); selectedPaths.value = []; await load(path.value); uni.showToast({ title: '批量移动已完成', icon: 'none' }); }
+  catch (e) { uni.showToast({ title: e instanceof Error ? e.message : String(e), icon: 'none' }); }
+  finally { bulkBusy.value = false; }
+}
+async function bulkTags(action: 'add' | 'remove'): Promise<void> {
+  const client = session.authClient;
+  if (!client || !selectedPaths.value.length || bulkBusy.value) return;
+  const tags = tagInput.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  if (!tags.length) { uni.showToast({ title: '请先输入标签', icon: 'none' }); return; }
+  bulkBusy.value = true;
+  try {
+    await client.updateFileTags(selectedPaths.value, tags, action);
+    const next = { ...entryTags.value };
+    for (const item of selectedPaths.value) next[item] = action === 'add' ? [...new Set([...(next[item] ?? []), ...tags])] : (next[item] ?? []).filter((tag) => !tags.includes(tag));
+    entryTags.value = next;
+    uni.showToast({ title: action === 'add' ? '标签已添加' : '标签已移除', icon: 'none' });
+  } catch (e) { uni.showToast({ title: e instanceof Error ? e.message : String(e), icon: 'none' }); }
+  finally { bulkBusy.value = false; }
+}
+async function previewDetail(): Promise<void> {
+  const entry = detail.value;
+  const client = session.authClient;
+  if (!entry || !client || kindOf(entry.name) !== 'doc') return;
+  const full = fullPath(entry);
+  try { await client.previewFile(full); closeDetail(); uni.navigateTo({ url: `/pages/doc-preview/index?path=${encodeURIComponent(full)}` }); }
+  catch (e) { actionMsg.value = e instanceof Error ? e.message : String(e); }
+}
 
 const visible = computed(() => filtered.value.slice(0, shown.value));
 
@@ -191,6 +247,7 @@ let mutationRevision = 0;
 let listingRevision = 0;
 onShow(() => {
   pageVisible = true;
+  void loadTags();
   // 保留目录；隐藏期间完成的写操作需要在回来时补刷新。
   if (!loading.value && (!dir.value || listingRevision !== mutationRevision)) {
     void load(dir.value ? path.value : undefined);
@@ -652,6 +709,19 @@ function toneOf(entry: FsEntry): string {
         </view>
       </view>
 
+      <view v-if="availableTags.length" class="chips">
+        <view class="chip" :class="{ on: !tagFilter }" @tap="tagFilter = ''">全部标签</view>
+        <view v-for="tag in availableTags" :key="tag" class="chip" :class="{ on: tagFilter === tag }" @tap="tagFilter = tag">#{{ tag }}</view>
+      </view>
+      <view v-if="selectedPaths.length" class="bulk-bar">
+        <text>已选 {{ selectedPaths.length }} 项</text>
+        <input v-model="tagInput" class="tag-input" placeholder="标签" />
+        <view class="bulk-action" @tap="bulkTags('add')">加标签</view>
+        <view class="bulk-action" @tap="bulkTags('remove')">移除标签</view>
+        <view class="bulk-action" @tap="bulkMove">移动</view>
+        <view class="bulk-action" @tap="selectedPaths = []">取消</view>
+      </view>
+
       <view class="fbar">
         <view class="bc">
           <text v-for="(crumb, i) in crumbs" :key="crumb.path" class="crumb-wrap">
@@ -678,10 +748,13 @@ function toneOf(entry: FsEntry): string {
             v-for="entry in visible"
             :key="entry.name"
             class="flr"
+            :class="{ selected: selectedPaths.includes(fullPath(entry)) }"
             role="button"
             :aria-label="entry.name"
             @tap="open(entry)"
+            @longpress="toggleSelected(entry)"
           >
+            <view class="select-box" role="checkbox" :aria-checked="selectedPaths.includes(fullPath(entry))" @tap.stop="toggleSelected(entry)">✓</view>
             <view class="fic" :class="toneOf(entry)" aria-hidden="true">
               <image v-if="toneOf(entry) === 'photo'" class="photo-symbol" src="/static/nav/media.svg" />
             </view>
@@ -764,6 +837,7 @@ function toneOf(entry: FsEntry): string {
         >
           <text>{{ openLabel }}</text>
         </view>
+        <view v-if="kindOf(detail.name) === 'doc'" class="file-tool preview-tool" role="button" @tap="previewDetail">在线预览</view>
         <view class="file-tools">
           <view class="file-tool" :class="{ disabled: busy }" role="button" :aria-disabled="busy" @tap="prepareShare">
             {{ actionBusy === 'share' ? '正在生成…' : sharedTicket ? '重新生成链接' : '分享链接' }}
@@ -972,6 +1046,13 @@ function toneOf(entry: FsEntry): string {
 .flr:active {
   background: var(--tint);
 }
+.flr.selected { background: var(--primary-soft); }
+.select-box { flex: none; width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 50%; color: transparent; text-align: center; font-size: 13px; line-height: 20px; }
+.flr.selected .select-box { background: var(--primary); border-color: var(--primary); color: #fff; }
+.bulk-bar { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding: 8px; border-radius: var(--r-md); background: var(--primary-soft); color: var(--text); font-size: 12px; flex-wrap: wrap; }
+.tag-input { min-width: 70px; flex: 1; height: 30px; padding: 0 6px; background: var(--paper); border-radius: 6px; }
+.bulk-action { padding: 7px 8px; border-radius: 6px; background: var(--paper); color: var(--primary-dark); }
+.preview-tool { margin-top: 10px; background: var(--primary-soft); color: var(--primary-dark); }
 .fic {
   position: relative;
   flex: none;

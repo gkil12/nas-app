@@ -341,14 +341,61 @@ export const photosNative = {
     };
   },
 
-  /** 自研层没有引擎那种「按名字/日期检索」的索引；如实拒绝，并指路现成的文件搜索 */
-  async search() {
-    throw new HttpError(501, '自研照片层没有检索索引，请用 /api/v1/files/search 按文件名找', 'SEARCH_UNSUPPORTED');
+  /** 有界、即时的文件系统检索；只遍历成员可见路径，不建立全量持久索引。 */
+  async search(principal, params = {}) {
+    const view = resolvePhotoView(principal, params.path);
+    await assertPhotoDiskScope(principal, view);
+    const { abs } = resolveSafe(view, config.roots);
+    const limit = Math.max(1, Math.min(500, Number(params.limit) || 100));
+    const offset = Math.max(0, Number(params.offset) || 0);
+    const from = Number.isFinite(params.from) ? params.from : -Infinity;
+    const to = Number.isFinite(params.to) ? params.to : Infinity;
+    const text = String(params.text ?? '').trim().toLocaleLowerCase();
+    const maxEntries = 50000;
+    const stack = [{ abs, virtual: view, depth: 0 }];
+    const media = [];
+    const candidates = [];
+    let scanned = 0;
+    let truncated = false;
+    while (stack.length) {
+      const here = stack.pop();
+      let entries;
+      try { entries = await fsp.readdir(here.abs, { withFileTypes: true }); } catch { continue; }
+      for (const entry of entries) {
+        if (isReserved(entry.name)) continue;
+        if (++scanned > maxEntries) { truncated = true; stack.length = 0; break; }
+        const childAbs = path.join(here.abs, entry.name);
+        if (entry.isDirectory()) {
+          if (here.depth < 32) stack.push({ abs: childAbs, virtual: joinVirtual(here.virtual, entry.name), depth: here.depth + 1 });
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const type = mediaTypeOf(entry.name);
+        if (!isMediaType(type) || (text && !entry.name.toLocaleLowerCase().includes(text))) continue;
+        candidates.push({ name: entry.name, virtual: joinVirtual(here.virtual, entry.name), type, abs: childAbs });
+      }
+    }
+    // 逐文件 await stat 会让 50000 个候选串行排队；按 128 个一批并发，排序后的结果与原先一致。
+    for (let i = 0; i < candidates.length; i += 128) {
+      const got = await Promise.all(candidates.slice(i, i + 128).map(async (c) => {
+        let st;
+        try { st = await fsp.stat(c.abs); } catch { return null; }
+        const takenAt = Math.trunc(st.mtimeMs);
+        if (takenAt < from || takenAt > to) return null;
+        return { name: c.name, path: c.virtual, type: c.type, size: st.size, takenAt, width: null, height: null, place: null };
+      }));
+      for (const m of got) if (m) media.push(m);
+    }
+    media.sort(newestFirst);
+    return { path: view, limit, offset, media: media.slice(offset, offset + limit), count: media.length, truncated };
   },
 
-  /** 联想词同样来自检索索引，自研层没有 */
-  async autocomplete() {
-    throw new HttpError(501, '自研照片层没有联想词（没有检索索引）', 'SEARCH_UNSUPPORTED');
+  /** 自研层基于文件名给出简单联想；搜索服务保持无索引依赖。 */
+  async autocomplete(principal, text) {
+    const q = String(text ?? '').trim().toLocaleLowerCase();
+    if (!q) return { terms: [] };
+    const result = await this.search(principal, { text: q, limit: 100 });
+    return { terms: [...new Set(result.media.map((m) => m.name))].slice(0, 20) };
   },
 
   /** 引擎对账只对引擎有意义 */

@@ -2,8 +2,8 @@
     "name" : "NAS 同步",
     "appid" : "__UNI__5D7C629",
     "description" : "把手机资料同步到个人 NAS",
-    "versionName" : "1.0.47",
-    "versionCode" : 147,
+    "versionName" : "1.0.49",
+    "versionCode" : 149,
     "transformPx" : false,
     "vueVersion" : "3",
     "app-plus" : {

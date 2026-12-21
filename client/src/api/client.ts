@@ -286,6 +286,24 @@ export class NasClient {
     });
   }
 
+  /** 批量移动；服务端若尚未提供该路由，调用方会显示原始错误。 */
+  batchMoveFiles(paths: string[], parent: string): Promise<{ ok: boolean; moved?: string[]; failed?: Array<{ path: string; message: string }> }> {
+    return this.request('POST', '/api/v1/files/batch/move', {
+      body: { paths, parent },
+      timeoutMs: 10 * 60_000,
+    });
+  }
+
+  /** 给一批文件添加或移除标签。标签持久化契约由服务端负责。 */
+  updateFileTags(paths: string[], tags: string[], action: 'add' | 'remove'): Promise<{ ok: boolean; updated?: number }> {
+    return this.request('POST', '/api/v1/files/tags', { body: { paths, tags, action } });
+  }
+
+  /** 文档预览地址；页面负责用 path 参数加载内容。 */
+  previewFile(path: string): Promise<{ url?: string; contentType?: string }> {
+    return this.request('GET', '/api/v1/files/preview', { query: { path } });
+  }
+
   /**
    * 取一条播放直链。
    *
@@ -360,10 +378,10 @@ export class NasClient {
 
   /** 跨根搜索。q / type / device 三者至少给一个；关键词至少 2 个字符，短词会被拒 */
   search(
-    options: { q?: string; type?: string; device?: string; limit?: number; offset?: number } = {},
+    options: { q?: string; type?: string; device?: string; tag?: string; place?: string; from?: string | number; to?: string | number; limit?: number; offset?: number } = {},
   ): Promise<SearchResponse> {
     return this.request<SearchResponse>('GET', '/api/v1/search', {
-      query: { q: options.q, type: options.type, device: options.device, limit: options.limit, offset: options.offset },
+      query: { q: options.q, type: options.type, device: options.device, tag: options.tag, place: options.place, from: options.from, to: options.to, limit: options.limit, offset: options.offset },
     });
   }
 

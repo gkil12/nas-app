@@ -283,11 +283,11 @@ try {
     check('符号链接越权 → 403 SYMLINK_ESCAPE', escape.status === 403 && escape.json?.code === 'SYMLINK_ESCAPE', escape.text.slice(0, 120));
   }
 
-  section('如实降级：引擎专属能力');
+  section('自研检索与引擎专属能力降级');
   const search = await api(S, dad.token, '/api/v1/photos/search?text=a');
-  check('搜索 → 501 SEARCH_UNSUPPORTED（指路文件搜索）', search.status === 501 && search.json?.code === 'SEARCH_UNSUPPORTED', search.text.slice(0, 100));
+  check('本地搜索可用且返回范围内媒体', search.status === 200 && Array.isArray(search.json?.media) && search.json.media.every((x) => x.path.startsWith('/volume1/爸爸/')), search.text.slice(0, 100));
   const auto = await api(S, dad.token, '/api/v1/photos/autocomplete?text=a');
-  check('联想词 → 501 SEARCH_UNSUPPORTED', auto.status === 501 && auto.json?.code === 'SEARCH_UNSUPPORTED');
+  check('本地联想可用', auto.status === 200 && Array.isArray(auto.json?.terms));
   const rec = await api(S, S.root, '/api/v1/photos/engine');
   check('引擎对账 → 501 NO_ENGINE（没有引擎可对账）', rec.status === 501 && rec.json?.code === 'NO_ENGINE', rec.text.slice(0, 100));
 

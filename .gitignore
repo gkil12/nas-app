@@ -45,6 +45,7 @@ client/dist/
 **/node_modules/
 **/__pycache__/
 *.pyc
+*.tsbuildinfo
 
 # 本地真机/浏览器探针与含令牌的 profile（不是产物）
 docs/ui-design/_shots/_*

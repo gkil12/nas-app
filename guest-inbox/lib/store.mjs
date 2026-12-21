@@ -164,6 +164,8 @@ export class Store {
   #validateCollections() {
     for (const collection of this.state.collections) {
       if (collection.maxFiles === undefined) collection.maxFiles = 10_000;
+      if (collection.autoOrganize === undefined) collection.autoOrganize = false;
+      if (collection.retentionDays === undefined) collection.retentionDays = 0;
       const storagePath = String(collection.storagePath || '');
       if (!storagePath) {
         throw new Error(`合集 ${collection.id} 缺少 storagePath，拒绝启动`);
@@ -282,7 +284,9 @@ export class Store {
         otherKey = normalizeStorageKey(path.posix.join(other.finalizing.destDir.replaceAll('\\', '/'), other.finalizing.storedName));
       } else if (other.storedName) {
         const collection = this.state.collections.find((item) => item.id === other.collectionId);
-        if (collection) otherKey = normalizeStorageKey(path.posix.join(collection.storagePath, path.posix.dirname(other.relativePath || other.name), other.storedName));
+        if (collection) {
+          otherKey = normalizeStorageKey(path.posix.join(collection.storagePath, this.storedRelativePath(other)));
+        }
       }
       return Boolean(otherKey) && otherKey === journalKey;
     });
@@ -318,6 +322,11 @@ export class Store {
       upload.status = 'complete';
       upload.offset = upload.size;
       upload.storedName = journal.storedName;
+      const collection = this.state.collections.find((item) => item.id === upload.collectionId);
+      if (collection && destination) {
+        const collectionDir = this.collectionDir(collection.storagePath);
+        upload.storedPath = path.relative(collectionDir, destination.dest).split(path.sep).join('/');
+      }
       upload.completedAt = upload.completedAt || nowIso();
       upload.finalizing = null;
       upload.updatedAt = nowIso();
@@ -580,10 +589,7 @@ export class Store {
     for (const upload of this.state.uploads) {
       if (upload.collectionId !== collection.id) continue;
       if (upload.status !== 'complete' || upload.archivedAt) continue;
-      const relative = path.posix.join(
-        path.posix.dirname(upload.relativePath || upload.name),
-        upload.storedName || upload.name,
-      );
+      const relative = this.storedRelativePath(upload);
       const source = path.join(fromDir, ...relative.split('/'));
       const target = path.join(toRoot, ...relative.split('/'));
       if (!(await pathExists(source))) {
@@ -678,6 +684,8 @@ export class Store {
       archiveTemplate: fields.archiveTemplate || '',
       acceptedExtensions: fields.acceptedExtensions || [],
       allowFolders: fields.allowFolders !== false,
+      autoOrganize: fields.autoOrganize === true,
+      retentionDays: Number.isSafeInteger(fields.retentionDays) ? fields.retentionDays : 0,
       status: fields.status || 'open',
       createdAt: ts,
       updatedAt: ts,
@@ -749,6 +757,14 @@ export class Store {
     if (!upload) return null;
     Object.assign(upload, changes, { updatedAt: nowIso() });
     return upload;
+  }
+
+  /** 已完成文件的落盘相对路径（相对合集 storagePath）：自动整理后可能与用户上传路径不同。 */
+  storedRelativePath(upload) {
+    if (upload.storedPath) return upload.storedPath;
+    const dir = path.posix.dirname(upload.relativePath || upload.name);
+    const name = upload.storedName || upload.name;
+    return dir === '.' ? name : path.posix.join(dir, name);
   }
 
   async removeUpload(id) {

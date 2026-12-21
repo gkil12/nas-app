@@ -68,7 +68,18 @@ const shapeUser = (u) => ({
   createdAt: u.created_at,
   builtin: u.id === DEFAULT_USER_ID,
   dirs: parseDirs(u.dirs),
+  /** 成员配额（字节）。null = 没单独设限 */
+  quotaBytes: u.quota_bytes ?? null,
 });
+
+function cleanQuota(v) {
+  if (v === null) return null;
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new HttpError(400, 'quotaBytes 必须是非负整数（字节），或 null 表示不设限', 'BAD_QUOTA');
+  }
+  return n;
+}
 
 function cleanName(v) {
   const s = String(v ?? '').trim();
@@ -173,11 +184,12 @@ export function register(router) {
   /** 列出已签发令牌。主令牌不在其中 —— 它由环境变量/文件管理，不在库里 */
   router.add('GET', '/api/v1/tokens', async (req, res, p, ctx) => {
     requireRoot(ctx);
+    const all = tokens.list();
     json(res, 200, {
-      count: tokens.list().length,
+      count: all.length,
       active: tokens.activeCount(),
       max: MAX_TOKENS,
-      tokens: tokens.list().map(shape),
+      tokens: all.map(shape),
     });
   });
 
@@ -331,9 +343,26 @@ export function register(router) {
     requireRoot(ctx);
     const rec = users.get(String(p.id));
     if (!rec) throw new HttpError(404, `没有这个成员：${p.id}`, 'NOT_FOUND');
-    if (rec.id === DEFAULT_USER_ID) throw new HttpError(400, '内置「家庭」成员不可改名', 'BUILTIN_USER');
     const b = await readJson(req, config.maxBodyBytes);
-    users.rename(rec.id, cleanName(b.name));
+    let changed = false;
+    if (b.name !== undefined) {
+      if (rec.id === DEFAULT_USER_ID) throw new HttpError(400, '内置「家庭」成员不可改名', 'BUILTIN_USER');
+      users.rename(rec.id, cleanName(b.name));
+      changed = true;
+    }
+    if (b.quotaBytes !== undefined) {
+      const quota = cleanQuota(b.quotaBytes);
+      users.setQuota(rec.id, quota);
+      audit.add({
+        actor: ctx.principal?.name ?? null,
+        action: 'user-quota',
+        target: rec.name,
+        ip: clientIp(req),
+        detail: quota === null ? '不限' : String(quota),
+      });
+      changed = true;
+    }
+    if (!changed) throw new HttpError(400, '没有可更新的字段（name / quotaBytes）', 'NOTHING_TO_UPDATE');
     json(res, 200, { ok: true, user: shapeUser(users.get(rec.id)) });
   });
 

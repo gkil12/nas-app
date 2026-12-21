@@ -5,6 +5,15 @@
 
 访客收件管理复用 NAS 管理员会话，不再使用独立拾光密码或地址；访客自身的访问码和上传会话继续隔离。PiGallery2 的照片目录只读挂载，照片请求经 nas_app 的成员权限代理。
 
+## 下载 Android 客户端
+
+最新版 **1.0.49**：[NAS-1.0.49.apk](https://github.com/gkil12/nas-app/releases/download/v1.0.49/NAS-1.0.49.apk)
+（18,172,270 字节，SHA-256 `26EDFF368F5331F708C0A73FD339828A59B905FF0D81E3B421E42562D9673460`）。
+Android 7.0 及以上（minSdk 23）。版本说明见 [docs/RELEASE-v1.0.49.md](docs/RELEASE-v1.0.49.md)，
+全部版本见 [GitHub Releases](https://github.com/gkil12/nas-app/releases)。
+
+![家庭时间线（1.0.49 真机）](docs/screenshots/round21-timeline.png)
+
 ## 项目来源
 
 - 开源仓库：<https://github.com/gkil12/nas-app>
@@ -39,6 +48,16 @@
 - **NAS 照片浏览** —— PiGallery2 随统一 Compose 部署，手机端浏览经 nas_app 服务端代理并按成员目录授权。
 - **统计与搜索** —— 文件数/总量/类型分布/Top 设备/配额/卷空间，按天入库趋势，跨根目录文件名搜索。
 - **零第三方依赖** —— 服务端只用 Node 内置模块（`node:http` + `node:sqlite`），镜像里就几个 js 文件。
+
+### 近期新增（1.0.48–1.0.49）
+
+- **持久分享** —— 单路径分享支持访问码、有效期、最大次数与列目录/下载/上传权限；逐条访问日志可在分享详情查看，`GET /s/:token` 是可直接打开的浏览器分享页。
+- **家庭相册** —— 家庭时间线（月份跳转、日期范围、成员/设备/相册筛选）、家庭记忆（那年今日、事件、月度精选、相似照片、照片地图、人物、多人协作相册）、文件搜索的标签/地点/日期筛选。
+- **自动备份与运维** —— 自动备份配置与增量计划、运维看板、成员配额与空间看板、目录快照与批量改动告警、审计筛选、Prometheus `GET /metrics`。
+- **文档与批量操作** —— 文本/Markdown/PDF 预览、批量移动、回收站恢复/清空、批量打标签、ZIP 打包下载。
+- **体验与性能** —— 加密目录只读浏览、离线缓存（上限 200 条/200MB）；共享路由查表与 SQLite 配额复合索引等（本地微基准，见 [docs/PERFORMANCE-ROUND20.md](docs/PERFORMANCE-ROUND20.md)、[docs/PERFORMANCE-ROUND21.md](docs/PERFORMANCE-ROUND21.md)）。
+
+完整接口与限制见 [docs/features.md](docs/features.md)，真机验收记录见 [docs/REAL-DEVICE.md](docs/REAL-DEVICE.md)。
 
 ## 技术栈
 
@@ -76,8 +95,8 @@ nas_app/
 │   │   ├── selfcheck.js            启动自检（挂载点、权限、空间）
 │   │   ├── engine.js               PiGallery2 照片引擎代理（建号/权限/对账）
 │   │   ├── ratelimit.js            失败限速与封锁
-│   │   ├── cli.js                  运维命令（init / check / mounts / roots / token / user）
-│   │   └── routes/                 family、files、fs、photos、system、tokens、uploads
+│   │   ├── cli.js                  运维命令（init / check / mounts / roots / token / user / fsck / backup）
+│   │   └── routes/                 family、files、photos、uploads、system、ops、snapshots、backup、family-extras 等
 │   ├── test/                       config / paths / ratelimit / engine / e2e（+ phase1、phase5）
 │   ├── config.example.json         配置模板（含大量「为什么这么配」的注释）
 │   ├── docker-compose.yml          群晖部署入口（落点映射、TLS、照片引擎、healthcheck）
@@ -174,8 +193,8 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 两边都会**真起一个服务端**、真写磁盘、真算 sha256，并校验落点文件的哈希与源文件一致。
 端口随机、数据写临时目录（`data-test-*`），跑完即毁，不碰你的真实 NAS。
 
-> 早期 README 记的项数是「服务端 207 项、客户端 619 项」；测试文件此后有扩充
-> （新增 `engine.mjs`、`phase1.mjs`、`phase5.mjs` 等），**项数以 `npm test` 的实际输出为准**。
+最新一轮（2026-12-20）：`server npm test` → 50/50、15/15、59/59、90/90、295/295，node:test 43/43；
+`client npm run verify` → 1341/1341、141/141、23/23。项数以每次 `npm test` 的实际输出为准。
 
 ## 数据与依赖说明
 
@@ -239,9 +258,9 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 
 | 边界 | 现状 | 为什么 |
 | --- | --- | --- |
-| 后台自动增量同步 | 需要用户主动触发 | 真后台同步要 WorkManager / BGTaskScheduler 原生插件，各家省电策略都不同 |
+| 后台自动增量同步 | 前台条件下可按 WiFi / 充电 / 时间段评估并运行增量 runner；系统级后台调度未实现 | 真后台同步要 WorkManager / BGTaskScheduler 原生插件，各家省电策略都不同 |
 | 双向同步 | 单向归档 | 「归档不是镜像」：手机删掉的**不**联动删 NAS |
-| 原生桥真机验证 | 反射调用未在真机上跑过 | 需在 Android / iOS 各跑一遍，`plus.android` 在 Node 里跑不了，目前用假桥钉住业务规则 |
+| 原生桥真机验证 | 已在 Android 13 平板实测到 1.0.49（见 `docs/REAL-DEVICE.md`）；iOS 未验证 | iOS 仍需签名构建与真机；`plus.android` 在 Node 里跑不了 |
 | 成员与邀请接口文档 | 服务端已实现（`routes/family.js`、`routes/tokens.js`） | `server/README.md` 的 API 表尚未覆盖全部成员/邀请端点，**待补充** |
 
 ### 补充说明

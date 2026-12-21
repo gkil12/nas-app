@@ -108,6 +108,7 @@ export class Security {
     const releaseMaintenance = this.locks.tryAcquire('maintenance:cleanup');
     if (!releaseMaintenance) throw conflict('CLEANUP_BUSY', '清理正在进行，请稍后重试');
     let eligibleCount = 0, eligibleBytes = 0, removedCount = 0, reclaimedBytes = 0;
+    let expiredCount = 0, expiredBytes = 0;
     const limit = 500;
     try {
       const now = Date.now();
@@ -139,7 +140,50 @@ export class Security {
           });
         } finally { release(); }
       }
+      // 保留期：只清理已完成且超过 retentionDays 的收件（归档区里的文件由归档机制负责）。
+      const nowMs = Date.now();
+      const retained = this.store.state.uploads
+        .filter((u) => u.status === 'complete' && !u.archivedAt)
+        .filter((u) => {
+          const collection = this.store.getCollectionById(u.collectionId);
+          return collection && Number(collection.retentionDays || 0) > 0 && u.completedAt
+            && nowMs - Date.parse(u.completedAt) >= Number(collection.retentionDays) * 86_400_000;
+        })
+        .slice(0, limit);
+      for (const upload of retained) {
+        const release = this.locks.tryAcquire(`upload:${upload.id}`);
+        if (!release) continue;
+        try {
+          await this.stateLock.run(async () => {
+            const u = this.store.getUpload(upload.id);
+            const collection = u && this.store.getCollectionById(u.collectionId);
+            const days = Number(collection?.retentionDays || 0);
+            if (!u || u.status !== 'complete' || u.archivedAt || !(days > 0) || !u.completedAt) return;
+            if (nowMs - Date.parse(u.completedAt) < days * 86_400_000) return;
+            const root = path.resolve(this.store.collectionDir(collection.storagePath));
+            const candidate = path.resolve(root, ...this.store.storedRelativePath(u).split('/'));
+            if (!candidate.startsWith(`${root}${path.sep}`)) return;
+            const stat = await fsp.lstat(candidate).catch((err) => {
+              if (err.code === 'ENOENT') return null;
+              throw err;
+            });
+            if (stat && (!stat.isFile() || stat.isSymbolicLink())) return;
+            expiredCount += 1;
+            expiredBytes += stat?.size || 0;
+            if (dryRun) return;
+            if (stat) await fsp.unlink(candidate).catch((err) => { if (err.code !== 'ENOENT') throw err; });
+            await this.store.removeUpload(u.id);
+            await this.store.persist();
+            let dir = path.dirname(candidate);
+            while (dir !== root && dir.startsWith(`${root}${path.sep}`)) {
+              try { await fsp.rmdir(dir); } catch { break; }
+              dir = path.dirname(dir);
+            }
+          });
+        } finally { release(); }
+      }
       const result = { dryRun, eligibleCount, eligibleBytes, removedCount, reclaimedBytes,
+        expiredCount, expiredBytes,
         checkedAt: new Date().toISOString(), batchLimit: limit, mayHaveMore: ids.length === limit };
       if (!dryRun) this.lastCleanup = result;
       return result;

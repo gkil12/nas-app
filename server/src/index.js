@@ -12,6 +12,7 @@ import { VERSION } from './routes/system.js';
 import { createGuestInbox } from './guest-inbox.js';
 import { verifyLink } from './media-link.js';
 import { listenInfo, startRelayAgent, relayPublicUrl, createRendezvousServer } from './link-layer.js';
+import { requestStarted, requestFinished } from './metrics.js';
 
 import * as systemRoutes from './routes/system.js';
 import * as fsRoutes from './routes/fs.js';
@@ -21,9 +22,23 @@ import * as tokenRoutes from './routes/tokens.js';
 import * as familyRoutes from './routes/family.js';
 import * as photoRoutes from './routes/photos.js';
 import * as mediaRoutes from './routes/media.js';
+import * as backupRoutes from './routes/backup.js';
+import * as photoTimelineRoutes from './routes/photos-timeline.js';
+import * as opsRoutes from './routes/ops.js';
+import * as snapshotRoutes from './routes/snapshots.js';
+import * as documentRoutes from './documents.js';
+import * as fileBatchRoutes from './files-batch.js';
+import * as familyExtrasRoutes from './routes/family-extras.js';
+import * as extrasInfraRoutes from './routes/extras-infra.js';
+import * as backupWindowRoutes from './routes/backup-window.js';
+import { createSharesFeature } from './features-shares.js';
+import { BackupService } from './backup-service.js';
+import { startScheduler, stopScheduler, closeScheduler } from './backup-scheduler.js';
 
 const router = createRouter();
 let guestInbox = null;
+const backupService = new BackupService();
+const sharesFeature = createSharesFeature({ dbFile: path.join(config.dataDir, 'shares.db'), roots: config.roots, adminGuard: (ctx) => ['root', 'admin'].includes(ctx?.principal?.kind) });
 systemRoutes.register(router);
 fsRoutes.register(router);
 uploadRoutes.register(router);
@@ -32,6 +47,16 @@ tokenRoutes.register(router);
 familyRoutes.register(router);
 photoRoutes.register(router);
 mediaRoutes.register(router);
+backupRoutes.register(router, backupService);
+photoTimelineRoutes.register(router);
+opsRoutes.register(router);
+snapshotRoutes.register(router);
+documentRoutes.register(router);
+fileBatchRoutes.register(router);
+sharesFeature.register(router);
+familyExtrasRoutes.register(router);
+extrasInfraRoutes.register(router);
+backupWindowRoutes.register(router, backupService);
 
 /**
  * 免鉴权的接口。
@@ -53,12 +78,21 @@ mediaRoutes.register(router);
  * 因为它的凭据来自查询串，而不是「无需凭据」——判定在 `media-link.js`：
  * 签名绑定签发者身份、5 分钟过期、open 时重新查成员目录、一条链接只对一条路径有效。
  * 审计清点「公网能打哪些口」时，这一条必须一起算进去。
+ *
+ * 分享同样免鉴权：`/api/v1/share/:token*`（JSON）与 `GET /s/:token`（浏览器 HTML 分享页）。
+ * 凭据是分享 token 本身（可选访问码），由 features-shares.js 自行校验有效期、次数与权限。
  */
 const PUBLIC = new Set([
   'GET /api/v1/ping',
   'GET /api/v1/health',
   'POST /api/v1/admin/login',
   'POST /api/v1/family/invite/redeem',
+  'GET /api/v1/share/:token',
+  'GET /api/v1/share/:token/list',
+  'GET /api/v1/share/:token/download',
+  'PUT /api/v1/share/:token',
+  'POST /api/v1/share/:token',
+  'GET /s/:token',
 ]);
 
 /**
@@ -87,6 +121,8 @@ function setCors(req, res) {
 }
 
 async function handle(req, res) {
+  const metricsStart = process.hrtime.bigint();
+  requestStarted();
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   let pathname = url.pathname;
   if (pathname.length > 1) pathname = pathname.replace(/\/+$/, '') || '/';
@@ -148,8 +184,11 @@ async function handle(req, res) {
         ? verifyLink(url.searchParams.get('t'), url.searchParams.get('s')).principal
         : null;
 
+    const publicShare = (/^\/api\/v1\/share\/[^/]+(?:\/(?:list|download))?$/.test(pathname)
+      && (req.method === 'GET' || req.method === 'PUT' || req.method === 'POST'))
+      || (/^\/s\/[^/]+$/.test(pathname) && req.method === 'GET');
     req.principal = signed
-      || (PUBLIC.has(`${req.method} ${pathname}`)
+      || ((PUBLIC.has(`${req.method} ${pathname}`) || publicShare)
         ? { kind: 'public', id: 'public', name: '匿名' }
         : requireAuth(req));
     // 权限分级：read/upload/full。挂在路由分发之前，新增路由不会漏拦。
@@ -164,6 +203,8 @@ async function handle(req, res) {
     // 限速告诉客户端「什么时候可以再来」——不给这个头，客户端只能盲猜或死循环重试
     if (e && e.retryAfter) res.setHeader('retry-after', String(e.retryAfter));
     json(res, status, { ok: false, code: e.code || 'INTERNAL', message: e.message });
+  } finally {
+    requestFinished(req.method, res.statusCode, Number(process.hrtime.bigint() - metricsStart) / 1e6);
   }
 }
 
@@ -201,6 +242,10 @@ export async function housekeeping() {
 }
 
 export async function start() {
+  startScheduler(backupService);
+  snapshotRoutes.startSnapshotScheduler();
+  snapshotRoutes.captureSnapshots().then((r) => { if (r.alerts.length) console.warn('[snapshots]', JSON.stringify(r.alerts)); })
+    .catch((e) => console.error('[snapshots]', e.message));
   guestInbox = await createGuestInbox({ logger: (level, message, meta) => {
     const target = level === 'error' ? console.error : console.log;
     target(JSON.stringify({ level, message, ...meta }));
@@ -294,12 +339,15 @@ export async function start() {
   const shutdown = (sig) => {
     console.log(`\n收到 ${sig}，正在退出…`);
     relayAgent?.close();
+    stopScheduler();
+    snapshotRoutes.stopSnapshotScheduler();
     void p2pRendezvous?.close();
     server.close(() => {
       void guestInbox?.close();
       try {
         raw.close();
       } catch {}
+      closeScheduler();
       process.exit(0);
     });
     setTimeout(() => process.exit(0), 3000).unref();

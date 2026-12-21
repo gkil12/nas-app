@@ -16,6 +16,6 @@
     "test:access": "node test/access.mjs",
     "test:relay": "node test/relay.mjs",
     "test:p2p": "node test/p2p.mjs",
-    "test": "node test/config.mjs && node test/access.mjs && node test/relay.mjs && node test/p2p.mjs && node test/ratelimit.mjs && node test/paths.mjs && node test/engine.mjs && node test/photos-native.mjs && node test/media.mjs && node test/stream.mjs && node test/e2e.mjs"
+    "test": "node test/config.mjs && node test/access.mjs && node test/relay.mjs && node test/p2p.mjs && node test/ratelimit.mjs && node test/paths.mjs && node test/engine.mjs && node test/photos-native.mjs && node test/media.mjs && node test/stream.mjs && node test/e2e.mjs && node --test test/family-extras.test.js test/extras-infra.test.js test/backup-window.test.mjs test/photos-timeline.test.js test/photos-native-search.test.js test/metrics.test.js && node test/auto-backup.mjs && node test/features-shares.mjs && node test/share-access.test.mjs && node test/documents-batch-routes.mjs"
   }
 }

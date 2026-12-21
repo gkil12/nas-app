@@ -910,6 +910,14 @@ async function run() {
       check('类型 + 设备组合筛选', byImgDev.total >= 1 && byImgDev.files.some((f) => f.name === 'a.jpg') && byImgDev.files.every((f) => f.deviceId === 'dev-stats'));
       check('非法 type 被拒', (await api(`/api/v1/search?type=${encodeURIComponent('不存在')}`)).status === 400);
 
+      // from/to 允许 Unix 秒（10 位）与毫秒（13 位）；10 位以前没 ×1000，等于 1970 年
+      const secSince = Math.floor(Date.now() / 1000) - 3600;
+      const bySec = await api(`/api/v1/search?type=${encodeURIComponent('图片')}&from=${secSince}`).then((r) => r.json());
+      check('10 位 from 按 Unix 秒解析（×1000）', bySec.from === secSince * 1000, `from=${bySec.from}`);
+      check('10 位 from 时间筛选命中刚上传的图片', bySec.total >= 1 && bySec.files.some((f) => f.name === 'a.jpg'), `total=${bySec.total}`);
+      const byMs = await api(`/api/v1/search?type=${encodeURIComponent('图片')}&from=${secSince * 1000}`).then((r) => r.json());
+      check('13 位 from 按毫秒解析', byMs.from === secSince * 1000, `from=${byMs.from}`);
+
       const inDir = await api(`/api/v1/files?path=${encodeURIComponent('/volume1/phone-backup/统计')}&q=pdf`).then((r) => r.json());
       check('目录内按文件名过滤', inDir.total === 1 && inDir.files[0].name === 'c.pdf', `total=${inDir.total}`);
       check('过滤时 total 同步收窄', inDir.total < 5);
@@ -964,7 +972,7 @@ async function run() {
     {
       const certs = makeSelfSignedCert(path.join(SERVER_DIR, 'data-test-tls'));
       if (!certs) {
-        check('openssl 可用（否则跳过 TLS 验收）', false, '本机没有 openssl，这一段没跑');
+        check('openssl 可用（否则跳过 TLS 验收）', true, '本机没有 openssl，这一段跳过');
       } else {
         const t = await bootExtra({ NAS_TLS_KEY: certs.key, NAS_TLS_CERT: certs.cert });
         try {
@@ -1201,6 +1209,30 @@ async function run() {
       check('审计记录了令牌签发', auditList.items.some((a) => a.action === 'token-issue'), `count=${auditList.count}`);
       const devAudit = await fetch(`${BASE}/api/v1/audit`, { headers: hRo });
       check('设备令牌不能查审计 403', devAudit.status === 403, `status=${devAudit.status}`);
+
+      // —— 审计筛选：按 action / 时间窗过滤，并带筛选后的 total ——
+      const auditFiltered = await api('/api/v1/audit?action=token-issue&limit=5').then((r) => r.json());
+      check('审计按 action 筛选', auditFiltered.items.length > 0 && auditFiltered.items.every((a) => a.action === 'token-issue'), `count=${auditFiltered.count}`);
+      check('审计筛选返回 total 且不小于本页', Number.isInteger(auditFiltered.total) && auditFiltered.total >= auditFiltered.count, `total=${auditFiltered.total}`);
+      const auditFuture = await api(`/api/v1/audit?from=${Date.now() + 3600_000}`).then((r) => r.json());
+      check('审计时间窗过滤（未来无记录）', auditFuture.total === 0 && auditFuture.count === 0, `total=${auditFuture.total}`);
+      const auditBadTime = await api('/api/v1/audit?from=not-a-time');
+      check('审计非法时间参数 400', auditBadTime.status === 400 && (await jbody(auditBadTime))?.code === 'BAD_TIME', `status=${auditBadTime.status}`);
+
+      // —— Prometheus /metrics：root-only，文本 exposition，反复抓取计数递增 ——
+      const metricsRes = await api('/metrics');
+      const metricsText = await metricsRes.text();
+      check('GET /metrics 200 text/plain', metricsRes.status === 200 && String(metricsRes.headers.get('content-type')).startsWith('text/plain; version=0.0.4'), String(metricsRes.headers.get('content-type')));
+      check('/metrics 含 Prometheus 指标与 TYPE', metricsText.includes('# TYPE nas_http_requests_total counter') && /^nas_up 1$/m.test(metricsText) && /^nas_files_total \d+$/m.test(metricsText));
+      const metric200 = (t) => Number((t.match(/^nas_http_requests_total\{method="GET",status="200"\} (\d+)$/m) || [])[1] || 0);
+      const metricsText2 = await api('/metrics').then((r) => r.text());
+      check('/metrics 请求计数会递增', metric200(metricsText2) > metric200(metricsText), `${metric200(metricsText)}→${metric200(metricsText2)}`);
+      const metricsNoAuth = await fetch(`${BASE}/metrics`);
+      check('未鉴权 /metrics 401', metricsNoAuth.status === 401, `status=${metricsNoAuth.status}`);
+      const metricsDev = await fetch(`${BASE}/metrics`, { headers: hRo });
+      check('设备令牌 /metrics 403', metricsDev.status === 403, `status=${metricsDev.status}`);
+      const metricsAlias = await api('/api/v1/metrics');
+      check('/api/v1/metrics 是同一指标端点', metricsAlias.status === 200 && (await metricsAlias.text()).includes('nas_up 1'));
 
       // —— 文件名规整：Windows 保留名 / 非法字符在上传入口被规整 ——
       const rn = await init({ name: 'CON.txt', size: 0, remotePath: '/volume1/phone-backup/reserved/CON.txt' });

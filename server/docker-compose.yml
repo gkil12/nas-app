@@ -1,6 +1,8 @@
 services:
   nas-sync:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile.nas
     image: nas-sync:0.2.0
     container_name: nas-sync
     restart: unless-stopped

@@ -84,13 +84,47 @@ export function compile(pattern) {
 
 export function createRouter() {
   const routes = [];
+  const byMethod = new Map();
+  const exact = new Map();
+
+  const add = (method, pattern, handler) => {
+    const route = { method, ...compile(pattern), handler, pattern };
+    routes.push(route);
+    let bucket = byMethod.get(method);
+    if (!bucket) byMethod.set(method, (bucket = []));
+    route.index = bucket.length;
+    bucket.push(route);
+    // 无参数的路由可以直接按「方法+原样路径」查表，避免每个请求遍历全部路由并跑正则。
+    // 只记录最早的静态路由；同 (method,path) 重复注册时保持旧的「先注册先赢」语义。
+    if (route.names.length === 0) {
+      const key = method + '\0' + pattern;
+      if (!exact.has(key)) exact.set(key, route);
+    }
+  };
+
   return {
-    add(method, pattern, handler) {
-      routes.push({ method, ...compile(pattern), handler });
-    },
+    add,
     match(method, pathname) {
-      for (const r of routes) {
-        if (r.method !== method) continue;
+      // 静态路由 O(1) 命中。为了保持原先「按注册顺序第一条匹配」的语义，先检查
+      // 这条静态路由之前注册的参数路由（通常没有）；之后才直接返回静态路由。
+      const hit = exact.get(method + '\0' + pathname);
+      if (hit) {
+        const bucket = byMethod.get(method);
+        for (let i = 0; i < hit.index; i++) {
+          const r = bucket[i];
+          if (r.names.length === 0) continue;
+          const m = r.re.exec(pathname);
+          if (!m) continue;
+          const params = {};
+          r.names.forEach((n, j) => (params[n] = decodeURIComponent(m[j + 1])));
+          return { handler: r.handler, params };
+        }
+        return { handler: hit.handler, params: {} };
+      }
+      const bucket = byMethod.get(method);
+      if (!bucket) return null;
+      for (const r of bucket) {
+        if (r.names.length === 0) continue;
         const m = r.re.exec(pathname);
         if (!m) continue;
         const params = {};

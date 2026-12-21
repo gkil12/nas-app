@@ -35,6 +35,26 @@
       "style": { "navigationStyle": "custom" }
     },
     {
+      "path": "pages/family-timeline/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/encrypted-readonly/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/offline-cache/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/family-extras/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/doc-preview/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
       "path": "pages/files/index",
       "style": { "navigationStyle": "custom" }
     },
@@ -67,11 +87,23 @@
       "style": { "navigationStyle": "custom" }
     },
     {
+      "path": "pages/ops-dashboard/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/auto-backup/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
       "path": "pages/browse/index",
       "style": { "navigationStyle": "custom" }
     },
     {
       "path": "pages/devices/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/share-admin/index",
       "style": { "navigationStyle": "custom" }
     },
     {
@@ -100,10 +132,6 @@
     },
     {
       "path": "pages/onboard/index",
-      "style": { "navigationStyle": "custom" }
-    },
-    {
-      "path": "pages/_libcheck/index",
       "style": { "navigationStyle": "custom" }
     }
   ],

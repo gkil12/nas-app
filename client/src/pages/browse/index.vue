@@ -28,6 +28,10 @@ const ARCHIVE_TYPES = ['图片', '视频', '音频', '文档', '压缩包', '其
 const keyword = ref('');
 const type = ref('');
 const device = ref('');
+const dateFrom = ref('');
+const dateTo = ref('');
+const tagFilter = ref('');
+const placeFilter = ref('');
 const rows = ref<RemoteFile[]>([]);
 const total = ref(0);
 const startup = useStartupLoad();
@@ -40,7 +44,7 @@ const searched = ref(false);
 const PAGE = 100;
 
 /** 是否有生效的筛选条件（决定要不要发请求） */
-const hasFilter = computed(() => Boolean(keyword.value.trim() || type.value || device.value));
+const hasFilter = computed(() => Boolean(keyword.value.trim() || type.value || device.value || dateFrom.value || dateTo.value || tagFilter.value.trim() || placeFilter.value.trim()));
 
 onLoad((query) => {
   // 从统计页下钻进来：?type=图片 或 ?device=<id>
@@ -63,7 +67,7 @@ async function run(reset: boolean): Promise<void> {
       return;
     }
     const q = keyword.value.trim();
-    if (!q && !type.value && !device.value) {
+    if (!q && !type.value && !device.value && !dateFrom.value && !dateTo.value && !tagFilter.value.trim() && !placeFilter.value.trim()) {
       rows.value = [];
       total.value = 0;
       hasMore.value = false;
@@ -85,6 +89,10 @@ async function run(reset: boolean): Promise<void> {
         q: q || undefined,
         type: type.value || undefined,
         device: device.value || undefined,
+        tag: tagFilter.value.trim() || undefined,
+        place: placeFilter.value.trim() || undefined,
+        from: dateFrom.value || undefined,
+        to: dateTo.value || undefined,
         limit: PAGE,
         offset: reset ? 0 : rows.value.length,
       });
@@ -114,6 +122,10 @@ function clearAll(): void {
   keyword.value = '';
   type.value = '';
   device.value = '';
+  dateFrom.value = '';
+  dateTo.value = '';
+  tagFilter.value = '';
+  placeFilter.value = '';
   rows.value = [];
   total.value = 0;
   hasMore.value = false;
@@ -185,6 +197,15 @@ function openConnect(): void {
           >
             {{ t }}
           </view>
+        </view>
+
+        <!-- 搜索增强：标签、地点、拍摄时间范围。标签/地点来自照片元数据。 -->
+        <view class="chips" aria-label="搜索增强筛选">
+          <input class="sin" v-model="dateFrom" placeholder="开始日期 2025-01-01" aria-label="开始日期" />
+          <input class="sin" v-model="dateTo" placeholder="结束日期 2025-12-31" aria-label="结束日期" />
+          <input class="sin" v-model="tagFilter" placeholder="标签" aria-label="标签筛选" />
+          <input class="sin" v-model="placeFilter" placeholder="地点" aria-label="地点筛选" />
+          <view class="chip" role="button" @tap="search">应用筛选</view>
         </view>
 
         <view v-if="error" class="banner err">
