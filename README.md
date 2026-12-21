@@ -1,26 +1,38 @@
-# NAS 同步（nas_app）
+<div align="center">
 
-把手机里的照片、视频、文档归档到**自己的群晖 NAS** 的自用应用：`client/` 是 uni-app 手机客户端，
-`server/` 是统一 NAS 后端，`guest-inbox/` 是其内部访客收件模块。一个 nas-sync 进程和地址提供家庭备份、访客邀请、上传与分享页。
+# NAS 同步
+
+把手机里的照片、视频和文档，归档到自己的群晖 NAS
+
+[![最新版 v1.0.49](https://img.shields.io/badge/latest-v1.0.49-2ea44f)](https://github.com/gkil12/nas-app/releases/tag/v1.0.49)
+[![Android 7.0+](https://img.shields.io/badge/Android-7.0%2B-3ddc84?logo=android&logoColor=white)](https://github.com/gkil12/nas-app/releases/tag/v1.0.49)
+[![Node.js 22.5+](https://img.shields.io/badge/Node.js-22.5%2B-339933?logo=nodedotjs&logoColor=white)](server/README.md)
+[![零第三方依赖](https://img.shields.io/badge/%E6%9C%8D%E5%8A%A1%E7%AB%AF-zero--dependency-8250df)](server/package.json)
+
+[**⬇️ 下载 NAS-1.0.49.apk**](https://github.com/gkil12/nas-app/releases/download/v1.0.49/NAS-1.0.49.apk)
+
+<sub>18,172,270 字节 · Android 7.0+（minSdk 23） · [版本说明](docs/RELEASE-v1.0.49.md) · [全部版本](https://github.com/gkil12/nas-app/releases)</sub>
+
+<img src="docs/screenshots/round21-timeline.png" width="900" alt="家庭时间线（1.0.49 真机截图）">
+
+<sub>SHA-256：<code>26EDFF368F5331F708C0A73FD339828A59B905FF0D81E3B421E42562D9673460</code></sub>
+
+</div>
+
+**NAS 同步** 把手机里的照片、视频和文档归档到自己的群晖 NAS。`client/` 是 uni-app 手机客户端，`server/` 是统一 NAS 后端，`guest-inbox/` 是其内部访客收件模块。一个 nas-sync 进程和地址，提供家庭备份、访客邀请、上传与分享页。
 
 访客收件管理复用 NAS 管理员会话，不再使用独立拾光密码或地址；访客自身的访问码和上传会话继续隔离。PiGallery2 的照片目录只读挂载，照片请求经 nas_app 的成员权限代理。
 
-## 下载 Android 客户端
+## 文档导航
 
-最新版 **1.0.49**：[NAS-1.0.49.apk](https://github.com/gkil12/nas-app/releases/download/v1.0.49/NAS-1.0.49.apk)
-（18,172,270 字节，SHA-256 `26EDFF368F5331F708C0A73FD339828A59B905FF0D81E3B421E42562D9673460`）。
-Android 7.0 及以上（minSdk 23）。版本说明见 [docs/RELEASE-v1.0.49.md](docs/RELEASE-v1.0.49.md)，
-全部版本见 [GitHub Releases](https://github.com/gkil12/nas-app/releases)。
+| 类别 | 入口 |
+| --- | --- |
+| 需求与设计 | [PRD](docs/PRD.md) · [交互原型](docs/prototype.html) · [功能明细](docs/features.md) |
+| 部署与运维 | [群晖 DSM 部署](deploy/DEPLOY-DSM.md) · [部署栈](deploy/DEPLOY-STACK.md) · [服务端说明](server/README.md) |
+| 客户端 | [开发与打包](client/README.md) · [真机验收](docs/REAL-DEVICE.md) |
+| 访客收件 | [guest-inbox](guest-inbox/README.md) |
 
-![家庭时间线（1.0.49 真机）](docs/screenshots/round21-timeline.png)
-
-## 项目来源
-
-- 开源仓库：<https://github.com/gkil12/nas-app>
-- 自研项目，无上游代码；部署环境为群晖 DSM（Docker / Container Manager）。
-- 详细文档：需求 [`docs/PRD.md`](docs/PRD.md)、可交互原型 [`docs/prototype.html`](docs/prototype.html)、
-  服务端 [`server/README.md`](server/README.md)、客户端 [`client/README.md`](client/README.md)、
-  群晖部署 [`deploy/DEPLOY-DSM.md`](deploy/DEPLOY-DSM.md)、访客收件 [`guest-inbox/README.md`](guest-inbox/README.md)。
+---
 
 ## 统一部署
 
@@ -49,7 +61,7 @@ Android 7.0 及以上（minSdk 23）。版本说明见 [docs/RELEASE-v1.0.49.md]
 - **统计与搜索** —— 文件数/总量/类型分布/Top 设备/配额/卷空间，按天入库趋势，跨根目录文件名搜索。
 - **零第三方依赖** —— 服务端只用 Node 内置模块（`node:http` + `node:sqlite`），镜像里就几个 js 文件。
 
-### 近期新增（1.0.48–1.0.49）
+### 最新版本（1.0.49）
 
 - **持久分享** —— 单路径分享支持访问码、有效期、最大次数与列目录/下载/上传权限；逐条访问日志可在分享详情查看，`GET /s/:token` 是可直接打开的浏览器分享页。
 - **家庭相册** —— 家庭时间线（月份跳转、日期范围、成员/设备/相册筛选）、家庭记忆（那年今日、事件、月度精选、相似照片、照片地图、人物、多人协作相册）、文件搜索的标签/地点/日期筛选。
@@ -57,7 +69,7 @@ Android 7.0 及以上（minSdk 23）。版本说明见 [docs/RELEASE-v1.0.49.md]
 - **文档与批量操作** —— 文本/Markdown/PDF 预览、批量移动、回收站恢复/清空、批量打标签、ZIP 打包下载。
 - **体验与性能** —— 加密目录只读浏览、离线缓存（上限 200 条/200MB）；共享路由查表与 SQLite 配额复合索引等（本地微基准，见 [docs/PERFORMANCE-ROUND20.md](docs/PERFORMANCE-ROUND20.md)、[docs/PERFORMANCE-ROUND21.md](docs/PERFORMANCE-ROUND21.md)）。
 
-完整接口与限制见 [docs/features.md](docs/features.md)，真机验收记录见 [docs/REAL-DEVICE.md](docs/REAL-DEVICE.md)。
+完整功能清单见 [docs/features.md](docs/features.md)，真机验收记录见 [docs/REAL-DEVICE.md](docs/REAL-DEVICE.md)。
 
 ## 技术栈
 
@@ -191,28 +203,16 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 ```
 
 两边都会**真起一个服务端**、真写磁盘、真算 sha256，并校验落点文件的哈希与源文件一致。
-端口随机、数据写临时目录（`data-test-*`），跑完即毁，不碰你的真实 NAS。
+端口随机、数据写临时目录，跑完即毁，不碰你的真实 NAS。
 
-最新一轮（2026-12-20）：`server npm test` → 50/50、15/15、59/59、90/90、295/295，node:test 43/43；
-`client npm run verify` → 1341/1341、141/141、23/23。项数以每次 `npm test` 的实际输出为准。
+> 最近一次全量验证（2026-12-20）：服务端 `npm test` 通过 50/50、15/15、59/59、90/90、295/295（node:test 43/43）；
+> 客户端 `npm run verify` 通过 1341/1341、141/141、23/23。
 
-## 数据与依赖说明
+## 服务端配置
 
-### 未入库内容
+首次配置可执行 `cd server && node src/cli.js init`，从 `config.example.json` 生成 `config.json`。
 
-| 路径 | 说明 | 是否入库 |
-| --- | --- | --- |
-| `client/node_modules/` | 前端依赖，`npm install` 可重建 | 否 |
-| `.workbuddy/` | 本地 AI 助手工作目录（记忆、探针脚本、草稿） | 否 |
-| `server/data/` | 运行时元数据库、分片暂存、回收站、设备令牌（含真凭据） | 否 |
-| `server/data-test*/`、`server/data-cfgtest*/` | 测试残渣，整族忽略（`meta.db` 与 `token.txt` 里是真凭据） | 否 |
-| `server/config.json` | 落点映射配置，含本机真实路径（模板见 `config.example.json`） | 否 |
-| `client/.tmp-test-srv-*/` | 客户端集成测试起的临时服务端数据（每个约 70 MB） | 否 |
-| `deploy/*.zip`、`dist/`、`unpackage/`、`*.log` | 打包与构建产物、日志 | 否 |
-
-还原配置：`cd server && node src/cli.js init`（从 `config.example.json` 生成 `config.json`）。
-
-### 主要环境变量（服务端）
+### 主要环境变量
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -233,11 +233,8 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 | `ENGINE_API_PATH` / `ENGINE_SESSION_TTL_MS` / `ENGINE_TIMEOUT_MS` | `/pgapi` / `21600000` / `15000` | 引擎 API 前缀、会话缓存、转发超时 |
 
 服务端不含内置口令：主令牌由环境变量/文件管理，设备令牌在 NAS 上签发，引擎凭据只走环境变量。
-仓库内已移除敏感配置。
 
-## 备注
-
-### 关键设计（踩过的坑，改代码前先读）
+## 设计要点
 
 1. **`virtual` 与 `disk` 必须分开**：NAS 共享文件夹的虚拟名与容器内实际挂载路径可以不同。
    服务端维护显式映射：`virtual` 是 App 里显示的路径（对齐 DSM File Station），`disk` 是容器内实际路径。
@@ -254,16 +251,15 @@ cd client && npm run verify  # 类型检查（含 .vue 模板）+ TS 全链路�
 6. **单根 + 成员白名单**：成员只能写进**第一个根**下被分配的相对目录（`users.dirs`），多根部署时其余根只对主令牌/管理员开放；
    分配不得互相包含，改分配后要同步引擎侧路径权限并作废该成员的缓存会话。
 
-### 已知边界（有意没做，不是遗漏）
+## 已知边界
 
 | 边界 | 现状 | 为什么 |
 | --- | --- | --- |
 | 后台自动增量同步 | 前台条件下可按 WiFi / 充电 / 时间段评估并运行增量 runner；系统级后台调度未实现 | 真后台同步要 WorkManager / BGTaskScheduler 原生插件，各家省电策略都不同 |
 | 双向同步 | 单向归档 | 「归档不是镜像」：手机删掉的**不**联动删 NAS |
 | 原生桥真机验证 | 已在 Android 13 平板实测到 1.0.49（见 `docs/REAL-DEVICE.md`）；iOS 未验证 | iOS 仍需签名构建与真机；`plus.android` 在 Node 里跑不了 |
-| 成员与邀请接口文档 | 服务端已实现（`routes/family.js`、`routes/tokens.js`） | `server/README.md` 的 API 表尚未覆盖全部成员/邀请端点，**待补充** |
 
-### 补充说明
+### 其他说明
 
 - 默认端口 `8686`（`server/config.example.json` 与 compose 一致），健康检查探针为 `GET /api/v1/ping`，
   且会自动跟随是否启用内置 TLS 切换 http/https。
